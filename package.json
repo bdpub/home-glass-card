@@ -1,0 +1,10 @@
+{
+  "name": "home-glass-card",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/home-glass-card.ts --outfile dist/home-glass-card.js --target browser",
+    "test": "bun test"
+  }
+}
