@@ -147,3 +147,16 @@ describe("home view", () => {
     for (const e of ["fan.lr", "sensor.f", "light.a", "light.c", "weather.home"]) expect(w).toContain(e);
   });
 });
+
+import { actionsOf } from "./model";
+
+describe("actions", () => {
+  test("sunset shorthand comes first, then configured actions; scripts are watched", () => {
+    const c = validate({ ...home, sunset: "script.sunset", actions: [{ name: "Adaptive Lighting", script: "script.adaptive_lighting", description: "Back to Apple's adaptive white" }] });
+    expect(actionsOf(c).map((a) => a.name)).toEqual(["Sunset", "Adaptive Lighting"]);
+    expect(watched(c)).toContain("script.adaptive_lighting");
+  });
+  test("incomplete actions are ignored", () => {
+    expect(actionsOf(validate({ ...home, actions: [{ name: "x" } as never] }))).toEqual([]);
+  });
+});

@@ -44,7 +44,12 @@ lights:
   path: /my-home/other
   entities: [light.living_room_couch, light.kitchen_kitchen]
 weather: weather.home
-sunset: script.sunset
+sunset: script.sunset              # shorthand for the first action tile
+actions:                           # more one-tap tiles that run a script
+  - name: Adaptive Lighting
+    script: script.adaptive_lighting
+    description: Reset lights
+    icon: mdi:sun-clock-outline
 ```
 
 ## `layout: rooms` (default) — room detail

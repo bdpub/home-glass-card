@@ -4,7 +4,7 @@
 // (temperature largest), then quiet tiles two-up: Lights, Sunset, Weather.
 // Tiles follow HA's Filter-tile pattern: grey icon when OK, coloured icon + word when not.
 // Every interactive element carries data-go: "path:/x", "more-info:entity", or "run:script.x".
-import type { CardConfig, HomeView, Problem, Reading, Severity } from "./model";
+import { type CardConfig, type HomeView, type Problem, type Reading, type Severity, actionsOf } from "./model";
 
 export const homeCss = `
   .home { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
@@ -25,6 +25,8 @@ export const homeCss = `
   .ts { font-size: 16px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { color: var(--secondary-text-color); }
   .ts .sub { display: block; font-size: 14px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; }
+  /* tiles wrap rather than truncate: a label cut to "Adaptive Lig…" hides meaning */
+  .tile .tn, .tile .ts { white-space: normal; overflow-wrap: anywhere; }
   .strong { font-weight: 700; }
 
   /* status panel: problems as an aligned table */
@@ -121,7 +123,8 @@ export function renderHome(v: HomeView, config: CardConfig): string {
       n ? "on" : "",
     );
   }
-  if (config.sunset) tiles += tile("run:" + config.sunset, "mdi:weather-sunset-down", "Sunset", "30-min fade", "Sunset: fade lit lamps off over 30 minutes");
+  for (const a of actionsOf(config))
+    tiles += tile("run:" + a.script, a.icon ?? "mdi:play-circle-outline", a.name, esc(a.description ?? ""), `${a.name}${a.description ? ": " + a.description : ""}`);
   if (v.weather && config.weather) {
     const w = v.weather;
     const hl = w.high && w.low ? ` <span class="sub">H ${esc(w.high)}° L ${esc(w.low)}°</span>` : "";

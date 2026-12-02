@@ -20,7 +20,15 @@ export interface CardConfig {
   max_problems?: number; // problem lines shown before "+N more" (default 5)
   lights?: { entities: string[]; path?: string };
   weather?: string;
-  sunset?: string; // script to run from the Sunset tile
+  sunset?: string; // script to run from the Sunset tile (shorthand for one `actions` entry)
+  actions?: ActionConfig[]; // one-tap tiles that run a script
+}
+
+export interface ActionConfig {
+  name: string;
+  script: string;
+  description?: string;
+  icon?: string;
 }
 
 export interface EntityState {
@@ -93,7 +101,15 @@ export function watched(config: CardConfig): string[] {
   const rooms = config.rooms.flatMap((r) =>
     [...PRIMARY, ...SECONDARY, "purifier" as const, "filter_life" as const].map((k) => r[k]).filter((e): e is string => !!e),
   );
-  return [...rooms, ...(config.lights?.entities ?? []), ...[config.weather, config.sunset].filter((e): e is string => !!e)];
+  return [...rooms, ...(config.lights?.entities ?? []), ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e): e is string => !!e)];
+}
+
+/** Action tiles in display order; `sunset:` is kept as a shorthand for the first one. */
+export function actionsOf(config: CardConfig): ActionConfig[] {
+  const sunset: ActionConfig[] = config.sunset
+    ? [{ name: "Sunset", script: config.sunset, description: "30-min fade", icon: "mdi:weather-sunset-down" }]
+    : [];
+  return [...sunset, ...(config.actions ?? []).filter((a) => a && a.name && a.script)];
 }
 
 function read(states: States, key: Key, entity: string): Reading {
