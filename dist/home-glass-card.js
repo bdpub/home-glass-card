@@ -233,18 +233,13 @@ var homeCss = `
   .panel.offline { box-shadow: inset 0 0 0 2px var(--divider-color); }
   .pt { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(max-content, 1fr); column-gap: 16px;
         margin: 0 12px; padding: 0 0 4px; border-top: 1px solid var(--divider-color); }
-  .pt.flat .pw { padding-left: 0; } /* one severity: no headings, so no indent under them */
-  .cg { display: inline-block; margin-right: .3em; font-size: 14px; }
-  .cg.warning { color: var(--error-color); } .cg.caution { color: var(--warning-color); } .cg.offline { color: var(--secondary-text-color); }
   .sub2 { font-size: .72em; position: relative; top: .22em; line-height: 0; margin-left: .03em; }
-  .sec { grid-column: 1 / -1; font-size: 14px; line-height: 24px; font-weight: 700; padding-top: 4px; border-top: 1px solid var(--divider-color); }
   .gl { display: inline-block; width: 1.2em; }
-  .sec.warning .gl { color: var(--error-color); } .sec.caution .gl { color: var(--warning-color); } .sec.offline .gl { color: var(--secondary-text-color); }
   /* every row is a 44 px target (Apple HIG); the "what" column wraps before the value can overflow */
   .pr { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline; align-content: center; min-height: 44px; }
   .pw, .pk, .pv { font-size: 15px; line-height: 24px; white-space: nowrap; }
   .pk { white-space: normal; overflow-wrap: anywhere; }
-  .pw { font-weight: 600; padding-left: 1.25em; overflow: hidden; text-overflow: ellipsis; }
+  .pw { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
   .pv { font-weight: 700; font-variant-numeric: tabular-nums; }
   .pv small { font-size: 14px; margin-left: 3px; font-weight: 400; }
   /* "+N more · on the Air screen" spans the value column too, so it never widens the label column */
@@ -310,28 +305,29 @@ var SECTION = {
   caution: { glyph: "●", word: "Caution" },
   offline: { glyph: "◌", word: "Offline" }
 };
+var LEVEL_ICON = { warning: "mdi:alert", caution: "mdi:alert-circle-outline", offline: "mdi:wifi-off" };
+var plural2 = (n, w) => `${n} ${w.toLowerCase()}${n === 1 || w === "Offline" ? "" : "s"}`;
 function statusPanel(v, statusGo) {
   if (!v.problems.length)
     return "";
-  const worst = v.shown[0].severity;
-  const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(`Air: ${v.counts}. Show limits and sources`)}">${icon("mdi:alert", worst === "offline" ? "" : worst)}<span class="tx grow"><span class="tn eb"><span>Air</span><span class="hint">Limits ›</span></span><span class="ts"><span class="strong"><span class="cg ${worst}" aria-hidden="true">${SECTION[worst].glyph}</span>${SECTION[worst].word}</span></span></span></button>`;
-  let body = "";
-  let lastSec;
-  let lastWhere;
-  for (const p of v.shown) {
-    if (p.severity !== lastSec) {
-      if (lastSec !== undefined)
-        body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</div>`;
-      lastSec = p.severity;
-      lastWhere = undefined;
+  const shown = new Set(v.shown);
+  return ["warning", "caution", "offline"].filter((sev) => v.problems.some((p) => p.severity === sev)).map((sev, i) => {
+    const all = v.problems.filter((p) => p.severity === sev);
+    const rows = all.filter((p) => shown.has(p));
+    const hidden = all.length - rows.length;
+    const word = SECTION[sev].word;
+    const text = i === 0 ? `<span class="tx grow"><span class="tn eb"><span>Air</span><span class="hint">Limits ›</span></span><span class="ts"><span class="strong">${word}</span></span></span>` : `<span class="tx"><span class="ts"><span class="strong">${word}</span></span></span>`;
+    const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(`Air ${word.toLowerCase()}: ${plural2(all.length, word)}. Show limits and sources`)}">${icon(LEVEL_ICON[sev], sev === "offline" ? "" : sev)}${text}</button>`;
+    let body = "";
+    let lastWhere;
+    for (const p of rows) {
+      body += problemRow(p, p.where === lastWhere);
+      lastWhere = p.where;
     }
-    body += problemRow(p, p.where === lastWhere);
-    lastWhere = p.where;
-  }
-  if (v.more)
-    body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${v.more} more</span><span class="pk">on the Air screen</span></button>`;
-  const flat = new Set(v.shown.map((p) => p.severity)).size === 1 ? " flat" : "";
-  return `<div class="panel full ${worst}">${head}<div class="pt${flat}">${body}</div></div>`;
+    if (hidden)
+      body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${hidden} more</span><span class="pk">on the Air screen</span></button>`;
+    return `<div class="panel full ${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>`;
+  }).join("");
 }
 function problemRow(p, sameWhere) {
   const label = spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`);

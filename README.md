@@ -6,24 +6,27 @@ Two layouts, one principle: **overview first, details on demand**, with the dark
 ## `layout: home` — the Home screen
 
 Dark cockpit: when nothing needs you, there is **no panel at all**; Home starts with the rooms. When something
-does (including a sensor or purifier gone offline), an **Air** panel appears at the top, lit like an
-annunciator: amber tint and outline for Caution, red for Warning, grey outline for Offline. Its head names the worst
-severity once, with glyph and word; problems follow as an aligned table, one per line, and a heading appears only
-where the severity changes:
+does (including a sensor or purifier gone offline), it lights up like an annunciator: **one panel per level**,
+worst first: red ⚠ Warning, amber ⓘ Caution, grey Offline (icon shape, colour and word all differ, so it never
+rests on colour alone). Only the first panel carries the name "Air" and the "Limits ›" hint:
 
 ```
-Air                                   Limits ›
-▲ Warning
-  Bedroom        CO₂        2100 ppm
-  Andrew's Room  PM2.5      41 µg/m³
-● Caution
-  Bedroom        Filter     6 % left
-  Andrew's Room  VOC        180
-  +2 more        on the Air screen
+┌ ⚠ Air                     Limits › ┐   red
+│   Warning                          │
+│ Bedroom        CO₂    2100 ppm     │
+│ Andrew's Room  PM2.5  41 µg/m³     │
+└────────────────────────────────────┘
+┌ ⓘ Caution                          ┐   amber
+│ Bedroom        VOC    260          │
+│ +2 more        on the Air screen   │
+└────────────────────────────────────┘
 ```
 
-Counts aren't shown; screen readers hear them ("Air: 2 warnings, 3 cautions. Show limits and sources").
-The whole head opens a **Limits crossed** sheet listing every problem (also those behind "+N more"), the limit
+The `max_problems` cap applies worst-first; a level whose rows are all over the cap still gets its panel with
+"+N more", so no level disappears from Home.
+
+Counts aren't shown; screen readers hear them ("Air warning: 2 warnings. Show limits and sources").
+Every panel's head opens a **Limits crossed** sheet listing every problem (also those behind "+N more"), the limit
 crossed and who sets it, each source a full-width link to the standard, plus "Open the Air screen". Problem rows
 stay one tap to their room. Every row is at least 44 px tall (Apple HIG), so a long list may scroll. "CO₂" is drawn
 with the font's own "2" (HA's font has no subscript glyph) and spoken as "CO2".

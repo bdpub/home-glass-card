@@ -217,24 +217,34 @@ describe("Air panel and limits sheet", () => {
     expect(html).not.toContain("All OK");
     expect(html).not.toContain("sheet:limits");
   });
-  test("one severity: head names it once, no section heading, no counts on screen", () => {
+  test("one severity: one lit panel, level named once, no headings, no counts on screen", () => {
     const html = renderHome(homeView(validate(home), cautions), validate(home));
+    expect(html.match(/class="panel full /g)?.length).toBe(1);
+    expect(html).toContain('class="panel full caution"');
     expect(html).toContain("<span>Air</span>");
-    expect(html).toContain('aria-label="Air: 2 cautions. Show limits and sources"');
-    expect(html).toContain('<span class="cg caution" aria-hidden="true">●</span>Caution');
+    expect(html).toContain("Limits ›");
+    expect(html).toContain('aria-label="Air caution: 2 cautions. Show limits and sources"');
+    expect(html).toContain('icon="mdi:alert-circle-outline"');
+    expect(html).toContain('<span class="strong">Caution</span>');
     expect(html).not.toContain('class="sec');
     expect(html).not.toContain(">2 cautions<");
-    expect(html).toContain('class="pt flat"');
   });
-  test("mixed: head names the worst; a heading only where severity changes; rows still open their room", () => {
+  test("mixed: one panel per level, worst first; Air and Limits only on the first; every head opens the sheet", () => {
     const html = renderHome(homeView(validate(home), bad), validate(home));
-    expect(html).toContain('data-go="sheet:limits" aria-haspopup="dialog"');
-    expect(html).toContain('<span class="cg warning" aria-hidden="true">▲</span>Warning');
-    expect(html).not.toContain('class="sec warning"');
-    expect(html.match(/class="sec caution"/g)?.length).toBe(1);
-    expect(html).not.toContain(" flat");
+    const panels = [...html.matchAll(/class="panel full (\w+)"/g)].map((m) => m[1]);
+    expect(panels).toEqual(["warning", "caution", "offline"]);
+    expect(html.match(/<span>Air<\/span>/g)?.length).toBe(1);
+    expect(html.match(/Limits ›/g)?.length).toBe(1);
+    expect(html.match(/data-go="sheet:limits"/g)?.length).toBe(3);
+    for (const i of ["mdi:alert\"", "mdi:alert-circle-outline", "mdi:wifi-off"]) expect(html).toContain(`icon="${i}`);
+    expect(html).not.toContain('class="sec');
     expect(html).toContain('data-go="path:/br"');
     for (const m of html.matchAll(/class="pr" data-go="[^"]*" aria-label="([^"]*)"/g)) expect(m[1]).toMatch(/^(Warning|Caution|Offline): /);
+  });
+  test("a level whose rows are all over the cap still gets its panel, with +N more", () => {
+    const html = renderHome(homeView(validate({ ...home, max_problems: 1 }), bad), validate(home));
+    expect([...html.matchAll(/class="panel full (\w+)"/g)].map((m) => m[1])).toEqual(["warning", "caution", "offline"]);
+    expect(html.match(/\+1 more/g)?.length).toBe(2);
   });
   test("CO₂ is drawn with the font's own 2 and spoken as CO2", () => {
     const html = renderHome(homeView(validate(home), bad), validate(home));
