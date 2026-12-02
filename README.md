@@ -22,7 +22,7 @@ aligned table, one per line, grouped ▲ Warning / ● Caution / ◌ Offline:
 ```
 
 Then one line per room (temperature largest; tap opens the room), then tiles for Lights (how many
-on, and which), Sunset (runs a script) and Weather (now, plus today's high/low). Long lists cap at
+on; tap for which), Sunset (runs a script) and Weather (now, plus today's high/low). Long lists cap at
 `max_problems` with "+N more" linking to `status_path`.
 
 ```yaml
