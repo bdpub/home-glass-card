@@ -89,10 +89,11 @@ class HomeGlassCard extends HTMLElement {
   private _hass?: Hass;
   private today?: { temperature?: number; templow?: number };
   private unsubscribe?: Promise<() => void>;
+  private limits = false; // Status panel ⓘ open?
 
   constructor() {
     super();
-    // one click handler for every target: data-go = "path:/x" | "more-info:entity" | "run:script.x"
+    // one click handler for every target: data-go = "path:/x" | "more-info:entity" | "run:script.x" | "toggle:limits"
     this.root.addEventListener("click", (e) => {
       const go = (e.target as HTMLElement).closest<HTMLElement>("[data-go]")?.dataset.go;
       if (!go) return;
@@ -102,6 +103,12 @@ class HomeGlassCard extends HTMLElement {
         window.dispatchEvent(new CustomEvent("location-changed"));
       } else if (kind === "more-info") {
         this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: arg }, bubbles: true, composed: true }));
+      } else if (kind === "toggle") {
+        // show/hide each problem's limit; keep focus on the ⓘ that was pressed
+        const sec = (e.target as HTMLElement).closest<HTMLElement>("[data-sec]")?.dataset.sec;
+        this.limits = !this.limits;
+        if (this._hass) this.render(this._hass);
+        this.root.querySelector<HTMLElement>(`[data-sec="${sec}"]`)?.focus();
       } else if (kind === "run") {
         void this._hass?.callService?.(arg.split(".")[0], "turn_on", { entity_id: arg });
       }
@@ -158,7 +165,7 @@ class HomeGlassCard extends HTMLElement {
   private render(hass: Hass) {
     const config = this.config!;
     if (config.layout === "home") {
-      this.root.innerHTML = `<style>${homeCss}</style>${renderHome(homeView(config, hass.states, this.today), config)}`;
+      this.root.innerHTML = `<style>${homeCss}</style>${renderHome(homeView(config, hass.states, this.today), config, this.limits)}`;
       return;
     }
     const rooms = view(config, hass.states);

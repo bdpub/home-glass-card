@@ -21,6 +21,9 @@ aligned table, one per line, grouped ▲ Warning / ● Caution / ◌ Offline:
   Living Room    PM2.5          no data
 ```
 
+Each section heading (Warning / Caution / Offline) has an ⓘ button: tap it to show, under each problem, the limit that
+was crossed and who sets it ("Limit 2000 ppm · Germany's UBA"); tap again to hide.
+
 Then one line per room (temperature largest; tap opens the room), then tiles for Lights (how many
 on; tap for which), Sunset (runs a script) and Weather, full width: now plus today's high/low, then
 labelled wind, humidity, pressure and UV index from the weather entity (any it doesn't report are left out). Long lists cap at

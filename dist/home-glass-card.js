@@ -53,6 +53,18 @@ function view(config, states) {
     return { name: r.name, path: r.path, header, primary, secondary, label: [r.name, status, ...spoken].join(", ") };
   });
 }
+var LIMITS = {
+  co2: { caution: "Limit 1000 ppm · Health Canada", warning: "Limit 2000 ppm · Germany's UBA" },
+  pm25: { caution: "Limit 15 µg/m³ · WHO 24-hour guideline", warning: "Limit 25 µg/m³ · EU daily limit" },
+  temperature: {},
+  humidity: { caution: "Limits 30–50 % · Health Canada (mould)" },
+  voc: { caution: "Limit 150 · relative index, no agency limit" }
+};
+function limitOf(key, level, word) {
+  if (key === "temperature")
+    return word === "low" ? "Limit 64 °F · WHO housing minimum" : "Limit 78 °F · comfort band, no agency limit";
+  return LIMITS[key][level] ?? "";
+}
 var COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 var WORDS = { N: "north", NE: "northeast", E: "east", SE: "southeast", S: "south", SW: "southwest", W: "west", NW: "northwest" };
 function weatherDetails(a) {
@@ -96,7 +108,7 @@ function problems(config, states) {
       if (x.level === "ok" || x.level !== "offline" && LINE_ONLY.includes(key))
         continue;
       if (x.level === "offline")
-        out.push({ severity: "offline", where: r.name, what: x.label, value: "no data", unit: "", path: r.path });
+        out.push({ severity: "offline", where: r.name, what: x.label, value: "no data", unit: "", path: r.path, limit: "No reading from the sensor" });
       else
         out.push({
           severity: x.level,
@@ -104,15 +116,16 @@ function problems(config, states) {
           what: key === "temperature" || key === "humidity" ? `${x.label} ${x.word}` : x.label,
           value: x.value,
           unit: x.unit,
-          path: r.path
+          path: r.path,
+          limit: limitOf(key, x.level, x.word)
         });
     }
     if (r.purifier && (!states[r.purifier] || states[r.purifier].state === "unavailable"))
-      out.push({ severity: "offline", where: r.name, what: "Purifier", value: "offline", unit: "", path: r.path });
+      out.push({ severity: "offline", where: r.name, what: "Purifier", value: "offline", unit: "", path: r.path, limit: "Not reachable: check its power and Wi-Fi" });
     if (r.filter_life) {
       const n = Number.parseFloat(states[r.filter_life]?.state ?? "");
       if (Number.isFinite(n) && n < 10)
-        out.push({ severity: "caution", where: r.name, what: "Filter", value: String(Math.round(n)), unit: "% left", path: r.path });
+        out.push({ severity: "caution", where: r.name, what: "Filter", value: String(Math.round(n)), unit: "% left", path: r.path, limit: "Limit 10 % left · time to replace it" });
     }
   }
   const order = (p) => config.rooms.findIndex((r) => r.name === p.where);
@@ -206,6 +219,11 @@ var homeCss = `
   .pv { font-weight: 700; font-variant-numeric: tabular-nums; }
   .pv small { font-size: 14px; margin-left: 3px; font-weight: 400; }
   .more .pk { color: var(--secondary-text-color); }
+  /* ⓘ on a section heading: shows each problem's limit and source underneath it */
+  .info { display: inline-grid; place-items: center; width: 32px; height: 32px; margin: -4px 0 -4px 4px; vertical-align: middle;
+          border-radius: 50%; color: var(--secondary-text-color); --mdc-icon-size: 20px; }
+  .info[aria-expanded="true"] { color: var(--primary-color); }
+  .lim { grid-column: 1 / -1; padding-left: 1.25em; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); margin: -4px 0 4px; }
 
   /* rooms: one line per room, temperature largest */
   .rooms { padding: 4px 12px; display: grid; }
@@ -232,7 +250,7 @@ var SECTION = {
   caution: { glyph: "●", word: "Caution" },
   offline: { glyph: "◌", word: "Offline" }
 };
-function statusPanel(v, statusGo) {
+function statusPanel(v, statusGo, limits) {
   const head = (inner, cls, label) => `<button class="ph" data-go="${statusGo}" aria-label="${esc(label)}">${icon(v.problems.length ? "mdi:alert" : "mdi:check-circle-outline", cls)}<span class="tx"><span class="tn">Status</span><span class="ts">${inner}</span></span></button>`;
   if (!v.problems.length)
     return `<div class="panel full">${head(`All OK <span class="sub">air and purifiers</span>`, "", "Status: all OK")}</div>`;
@@ -242,11 +260,13 @@ function statusPanel(v, statusGo) {
   let lastWhere;
   for (const p of v.shown) {
     if (p.severity !== lastSec) {
-      body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</div>`;
+      body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}<button class="info" data-go="toggle:limits" data-sec="${p.severity}" aria-expanded="${limits}" aria-label="${limits ? "Hide" : "Show"} limits"><ha-icon icon="mdi:information-outline"></ha-icon></button></div>`;
       lastSec = p.severity;
       lastWhere = undefined;
     }
     body += problemRow(p, p.where === lastWhere);
+    if (limits && p.limit)
+      body += `<div class="lim">${esc(p.limit)}</div>`;
     lastWhere = p.where;
   }
   if (v.more)
@@ -267,7 +287,7 @@ function roomsBlock(v) {
   }).join("")}</div>`;
 }
 var tile = (go, ic, name, state, label, cls = "") => `<button class="tile ${cls}" data-go="${go}" aria-label="${esc(label)}">${icon(ic)}<span class="tx"><span class="tn">${esc(name)}</span><span class="ts">${state}</span></span></button>`;
-function renderHome(v, config) {
+function renderHome(v, config, limits = false) {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
   let tiles = "";
   if (v.lights) {
@@ -283,7 +303,7 @@ function renderHome(v, config) {
     const grid = w.details.length ? `<span class="wg">${w.details.map((d) => `<span class="wd"><span class="wl">${esc(d.label)}</span><span class="wv">${esc(d.value)}</span></span>`).join("")}</span>` : "";
     tiles += `<button class="tile wx full" data-go="more-info:${config.weather}" aria-label="${esc(label)}"><span class="wh">${icon("mdi:weather-partly-cloudy")}<span class="tx"><span class="tn">Weather</span><span class="ts">${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}</span></span></span>${grid}</button>`;
   }
-  return `<div class="home">${statusPanel(v, statusGo)}${roomsBlock(v)}${tiles}</div>`;
+  return `<div class="home">${statusPanel(v, statusGo, limits)}${roomsBlock(v)}${tiles}</div>`;
 }
 
 // src/home-glass-card.ts
@@ -351,6 +371,7 @@ class HomeGlassCard extends HTMLElement {
   _hass;
   today;
   unsubscribe;
+  limits = false;
   constructor() {
     super();
     this.root.addEventListener("click", (e) => {
@@ -363,6 +384,12 @@ class HomeGlassCard extends HTMLElement {
         window.dispatchEvent(new CustomEvent("location-changed"));
       } else if (kind === "more-info") {
         this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: arg }, bubbles: true, composed: true }));
+      } else if (kind === "toggle") {
+        const sec = e.target.closest("[data-sec]")?.dataset.sec;
+        this.limits = !this.limits;
+        if (this._hass)
+          this.render(this._hass);
+        this.root.querySelector(`[data-sec="${sec}"]`)?.focus();
       } else if (kind === "run") {
         this._hass?.callService?.(arg.split(".")[0], "turn_on", { entity_id: arg });
       }
@@ -411,7 +438,7 @@ class HomeGlassCard extends HTMLElement {
   render(hass) {
     const config = this.config;
     if (config.layout === "home") {
-      this.root.innerHTML = `<style>${homeCss}</style>${renderHome(homeView(config, hass.states, this.today), config)}`;
+      this.root.innerHTML = `<style>${homeCss}</style>${renderHome(homeView(config, hass.states, this.today), config, this.limits)}`;
       return;
     }
     const rooms = view(config, hass.states);

@@ -42,6 +42,11 @@ export const homeCss = `
   .pv { font-weight: 700; font-variant-numeric: tabular-nums; }
   .pv small { font-size: 14px; margin-left: 3px; font-weight: 400; }
   .more .pk { color: var(--secondary-text-color); }
+  /* ⓘ on a section heading: shows each problem's limit and source underneath it */
+  .info { display: inline-grid; place-items: center; width: 32px; height: 32px; margin: -4px 0 -4px 4px; vertical-align: middle;
+          border-radius: 50%; color: var(--secondary-text-color); --mdc-icon-size: 20px; }
+  .info[aria-expanded="true"] { color: var(--primary-color); }
+  .lim { grid-column: 1 / -1; padding-left: 1.25em; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); margin: -4px 0 4px; }
 
   /* rooms: one line per room, temperature largest */
   .rooms { padding: 4px 12px; display: grid; }
@@ -71,7 +76,7 @@ const SECTION: Record<Severity, { glyph: string; word: string }> = {
   offline: { glyph: "◌", word: "Offline" },
 };
 
-function statusPanel(v: HomeView, statusGo: string): string {
+function statusPanel(v: HomeView, statusGo: string, limits: boolean): string {
   const head = (inner: string, cls: string, label: string) =>
     `<button class="ph" data-go="${statusGo}" aria-label="${esc(label)}">${icon(v.problems.length ? "mdi:alert" : "mdi:check-circle-outline", cls)}<span class="tx"><span class="tn">Status</span><span class="ts">${inner}</span></span></button>`;
   if (!v.problems.length) return `<div class="panel full">${head(`All OK <span class="sub">air and purifiers</span>`, "", "Status: all OK")}</div>`;
@@ -82,11 +87,12 @@ function statusPanel(v: HomeView, statusGo: string): string {
   let lastWhere: string | undefined;
   for (const p of v.shown) {
     if (p.severity !== lastSec) {
-      body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</div>`;
+      body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}<button class="info" data-go="toggle:limits" data-sec="${p.severity}" aria-expanded="${limits}" aria-label="${limits ? "Hide" : "Show"} limits"><ha-icon icon="mdi:information-outline"></ha-icon></button></div>`;
       lastSec = p.severity;
       lastWhere = undefined;
     }
     body += problemRow(p, p.where === lastWhere);
+    if (limits && p.limit) body += `<div class="lim">${esc(p.limit)}</div>`;
     lastWhere = p.where;
   }
   if (v.more) body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${v.more} more</span><span class="pk">on the Air screen</span><span class="pv"></span></button>`;
@@ -118,7 +124,8 @@ function roomsBlock(v: HomeView): string {
 const tile = (go: string, ic: string, name: string, state: string, label: string, cls = "") =>
   `<button class="tile ${cls}" data-go="${go}" aria-label="${esc(label)}">${icon(ic)}<span class="tx"><span class="tn">${esc(name)}</span><span class="ts">${state}</span></span></button>`;
 
-export function renderHome(v: HomeView, config: CardConfig): string {
+/** limits: whether the ⓘ details under each problem are open. */
+export function renderHome(v: HomeView, config: CardConfig, limits = false): string {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
   let tiles = "";
   if (v.lights) {
@@ -147,5 +154,5 @@ export function renderHome(v: HomeView, config: CardConfig): string {
       "mdi:weather-partly-cloudy",
     )}<span class="tx"><span class="tn">Weather</span><span class="ts">${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}</span></span></span>${grid}</button>`;
   }
-  return `<div class="home">${statusPanel(v, statusGo)}${roomsBlock(v)}${tiles}</div>`;
+  return `<div class="home">${statusPanel(v, statusGo, limits)}${roomsBlock(v)}${tiles}</div>`;
 }

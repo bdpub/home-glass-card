@@ -189,3 +189,17 @@ describe("weather details", () => {
     expect(weatherDetails({ humidity: 50 }).map((x) => x.label)).toEqual(["Humidity"]);
   });
 });
+
+describe("limits behind the ⓘ", () => {
+  test("each problem names its limit and source", () => {
+    const ps = problems(validate(home), { ...hs, "sensor.co2b": st("2100", "ppm"), "sensor.pm": st("18"), "sensor.voc": st("458"), "sensor.t": st("60", "°F"), "sensor.f": st("6", "%"), "fan.lr": st("unavailable") });
+    expect(ps.map((p) => `${p.what}: ${p.limit}`)).toEqual([
+      "CO₂: Limit 2000 ppm · Germany's UBA",
+      "PM2.5: Limit 15 µg/m³ · WHO 24-hour guideline",
+      "Temp low: Limit 64 °F · WHO housing minimum",
+      "VOC: Limit 150 · relative index, no agency limit",
+      "Filter: Limit 10 % left · time to replace it",
+      "Purifier: Not reachable: check its power and Wi-Fi",
+    ]);
+  });
+});
