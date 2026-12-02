@@ -53,17 +53,32 @@ function view(config, states) {
     return { name: r.name, path: r.path, header, primary, secondary, label: [r.name, status, ...spoken].join(", ") };
   });
 }
+var SRC = {
+  hcCo2: "https://www.canada.ca/en/health-canada/services/publications/healthy-living/residential-indoor-air-quality-guidelines-carbon-dioxide.html",
+  uba: "https://www.umweltbundesamt.de/en/topics/health/commissions-working-groups/german-committee-on-indoor-air-guide-values#hygienic-guide-values-for-indoor-air",
+  whoAir: "https://www.who.int/publications/i/item/9789240034228",
+  eu: "https://eur-lex.europa.eu/eli/dir/2024/2881/oj",
+  whoHousing: "https://www.who.int/publications/i/item/9789241550376",
+  hcMould: "https://www.canada.ca/en/health-canada/services/air-quality/indoor-air-contaminants/reduce-humidity-moisture-mould.html",
+  sensirion: "https://sensirion.com/media/documents/02232963/6294E043/Info_Note_VOC_Index.pdf"
+};
 var LIMITS = {
-  co2: { caution: "Limit 1000 ppm · Health Canada", warning: "Limit 2000 ppm · Germany's UBA" },
-  pm25: { caution: "Limit 15 µg/m³ · WHO 24-hour guideline", warning: "Limit 25 µg/m³ · EU daily limit" },
+  co2: {
+    caution: { text: "Limit 1000 ppm", source: "Health Canada", url: SRC.hcCo2 },
+    warning: { text: "Limit 2000 ppm", source: "Germany's UBA", url: SRC.uba }
+  },
+  pm25: {
+    caution: { text: "Limit 15 µg/m³", source: "WHO 24-hour guideline", url: SRC.whoAir },
+    warning: { text: "Limit 25 µg/m³", source: "EU daily limit", url: SRC.eu }
+  },
   temperature: {},
-  humidity: { caution: "Limits 30–50 % · Health Canada (mould)" },
-  voc: { caution: "Limit 150 · relative index, no agency limit" }
+  humidity: { caution: { text: "Limits 30–50 %", source: "Health Canada (mould)", url: SRC.hcMould } },
+  voc: { caution: { text: "Limit 150", source: "Sensirion index", url: SRC.sensirion, note: "no agency limit" } }
 };
 function limitOf(key, level, word) {
   if (key === "temperature")
-    return word === "low" ? "Limit 64 °F · WHO housing minimum" : "Limit 78 °F · comfort band, no agency limit";
-  return LIMITS[key][level] ?? "";
+    return word === "low" ? { text: "Limit 64 °F", source: "WHO housing minimum", url: SRC.whoHousing } : { text: "Limit 78 °F", note: "comfort band, no agency limit" };
+  return LIMITS[key][level] ?? { text: "" };
 }
 var COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 var WORDS = { N: "north", NE: "northeast", E: "east", SE: "southeast", S: "south", SW: "southwest", W: "west", NW: "northwest" };
@@ -108,7 +123,7 @@ function problems(config, states) {
       if (x.level === "ok" || x.level !== "offline" && LINE_ONLY.includes(key))
         continue;
       if (x.level === "offline")
-        out.push({ severity: "offline", where: r.name, what: x.label, value: "no data", unit: "", path: r.path, limit: "No reading from the sensor" });
+        out.push({ severity: "offline", where: r.name, what: x.label, value: "no data", unit: "", path: r.path, limit: { text: "No reading from the sensor" } });
       else
         out.push({
           severity: x.level,
@@ -121,11 +136,11 @@ function problems(config, states) {
         });
     }
     if (r.purifier && (!states[r.purifier] || states[r.purifier].state === "unavailable"))
-      out.push({ severity: "offline", where: r.name, what: "Purifier", value: "offline", unit: "", path: r.path, limit: "Not reachable: check its power and Wi-Fi" });
+      out.push({ severity: "offline", where: r.name, what: "Purifier", value: "offline", unit: "", path: r.path, limit: { text: "Not reachable: check its power and Wi-Fi" } });
     if (r.filter_life) {
       const n = Number.parseFloat(states[r.filter_life]?.state ?? "");
       if (Number.isFinite(n) && n < 10)
-        out.push({ severity: "caution", where: r.name, what: "Filter", value: String(Math.round(n)), unit: "% left", path: r.path, limit: "Limit 10 % left · time to replace it" });
+        out.push({ severity: "caution", where: r.name, what: "Filter", value: String(Math.round(n)), unit: "% left", path: r.path, limit: { text: "Limit 10 % left", note: "time to replace it" } });
     }
   }
   const order = (p) => config.rooms.findIndex((r) => r.name === p.where);
@@ -223,6 +238,7 @@ var homeCss = `
   .info { display: inline-grid; place-items: center; width: 32px; height: 32px; margin: -4px 0 -4px 4px; vertical-align: middle;
           border-radius: 50%; color: var(--secondary-text-color); --mdc-icon-size: 20px; }
   .info[aria-expanded="true"] { color: var(--primary-color); }
+  .lim a { color: var(--primary-color); text-decoration: underline; text-underline-offset: 2px; padding: 2px 0; }
   .lim { grid-column: 1 / -1; padding-left: 1.25em; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); margin: -4px 0 4px; }
 
   /* rooms: one line per room, temperature largest */
@@ -265,13 +281,18 @@ function statusPanel(v, statusGo, limits) {
       lastWhere = undefined;
     }
     body += problemRow(p, p.where === lastWhere);
-    if (limits && p.limit)
-      body += `<div class="lim">${esc(p.limit)}</div>`;
+    if (limits && p.limit.text)
+      body += `<div class="lim">${limitLine(p.limit)}</div>`;
     lastWhere = p.where;
   }
   if (v.more)
     body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${v.more} more</span><span class="pk">on the Air screen</span><span class="pv"></span></button>`;
   return `<div class="panel full">${head(`<span class="strong">${esc(v.counts)}</span>`, cls, "Status: " + v.counts)}<div class="pt">${body}</div></div>`;
+}
+function limitLine(l) {
+  const src = l.source ? l.url ? `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.source)}</a>` : esc(l.source) : "";
+  const tail = [src, l.note ? esc(l.note) : ""].filter(Boolean).join(", ");
+  return esc(l.text) + (tail ? ` · ${tail}` : "");
 }
 function problemRow(p, sameWhere) {
   const label = `${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`;

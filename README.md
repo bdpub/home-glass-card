@@ -22,7 +22,8 @@ aligned table, one per line, grouped ▲ Warning / ● Caution / ◌ Offline:
 ```
 
 Each section heading (Warning / Caution / Offline) has an ⓘ button: tap it to show, under each problem, the limit that
-was crossed and who sets it ("Limit 2000 ppm · Germany's UBA"); tap again to hide.
+was crossed and who sets it ("Limit 2000 ppm · Germany's UBA"), with the source linked to the standard itself;
+tap again to hide.
 
 Then one line per room (temperature largest; tap opens the room), then tiles for Lights (how many
 on; tap for which), Sunset (runs a script) and Weather, full width: now plus today's high/low, then

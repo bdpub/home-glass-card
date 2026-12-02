@@ -5,7 +5,7 @@
 // pressure and UV.
 // Tiles follow HA's Filter-tile pattern: grey icon when OK, coloured icon + word when not.
 // Every interactive element carries data-go: "path:/x", "more-info:entity", or "run:script.x".
-import { type CardConfig, type HomeView, type Problem, type Reading, type Severity, actionsOf } from "./model";
+import { type CardConfig, type HomeView, type Limit, type Problem, type Reading, type Severity, actionsOf } from "./model";
 
 export const homeCss = `
   .home { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
@@ -46,6 +46,7 @@ export const homeCss = `
   .info { display: inline-grid; place-items: center; width: 32px; height: 32px; margin: -4px 0 -4px 4px; vertical-align: middle;
           border-radius: 50%; color: var(--secondary-text-color); --mdc-icon-size: 20px; }
   .info[aria-expanded="true"] { color: var(--primary-color); }
+  .lim a { color: var(--primary-color); text-decoration: underline; text-underline-offset: 2px; padding: 2px 0; }
   .lim { grid-column: 1 / -1; padding-left: 1.25em; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); margin: -4px 0 4px; }
 
   /* rooms: one line per room, temperature largest */
@@ -92,11 +93,18 @@ function statusPanel(v: HomeView, statusGo: string, limits: boolean): string {
       lastWhere = undefined;
     }
     body += problemRow(p, p.where === lastWhere);
-    if (limits && p.limit) body += `<div class="lim">${esc(p.limit)}</div>`;
+    if (limits && p.limit.text) body += `<div class="lim">${limitLine(p.limit)}</div>`;
     lastWhere = p.where;
   }
   if (v.more) body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${v.more} more</span><span class="pk">on the Air screen</span><span class="pv"></span></button>`;
   return `<div class="panel full">${head(`<span class="strong">${esc(v.counts)}</span>`, cls, "Status: " + v.counts)}<div class="pt">${body}</div></div>`;
+}
+
+/** "Limit 2000 ppm · Germany's UBA" with the source linked to the standard itself (opens in the browser). */
+function limitLine(l: Limit): string {
+  const src = l.source ? (l.url ? `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.source)}</a>` : esc(l.source)) : "";
+  const tail = [src, l.note ? esc(l.note) : ""].filter(Boolean).join(", ");
+  return esc(l.text) + (tail ? ` · ${tail}` : "");
 }
 
 function problemRow(p: Problem, sameWhere: boolean): string {

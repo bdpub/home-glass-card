@@ -171,22 +171,49 @@ export interface Problem {
   value: string;
   unit: string;
   path?: string;
-  /** The limit that was crossed and who sets it, shown on request (ⓘ): "Limit 150 · relative index, no agency limit". */
-  limit: string;
+  /** The limit that was crossed and who sets it, shown on request (ⓘ). */
+  limit: Limit;
 }
 
-// Same numbers and sources as METRICS above; kept in words for the Status panel's ⓘ.
-const LIMITS: Record<Key, Partial<Record<"caution" | "warning", string>>> = {
-  co2: { caution: "Limit 1000 ppm · Health Canada", warning: "Limit 2000 ppm · Germany's UBA" },
-  pm25: { caution: "Limit 15 µg/m³ · WHO 24-hour guideline", warning: "Limit 25 µg/m³ · EU daily limit" },
-  temperature: {},
-  humidity: { caution: "Limits 30–50 % · Health Canada (mould)" },
-  voc: { caution: "Limit 150 · relative index, no agency limit" },
+/** "Limit 2000 ppm" · <a href=url>Germany's UBA</a>, note */
+export interface Limit {
+  text: string;
+  source?: string;
+  url?: string;
+  note?: string;
+}
+
+const SRC = {
+  hcCo2: "https://www.canada.ca/en/health-canada/services/publications/healthy-living/residential-indoor-air-quality-guidelines-carbon-dioxide.html",
+  uba: "https://www.umweltbundesamt.de/en/topics/health/commissions-working-groups/german-committee-on-indoor-air-guide-values#hygienic-guide-values-for-indoor-air",
+  whoAir: "https://www.who.int/publications/i/item/9789240034228",
+  eu: "https://eur-lex.europa.eu/eli/dir/2024/2881/oj",
+  whoHousing: "https://www.who.int/publications/i/item/9789241550376",
+  hcMould: "https://www.canada.ca/en/health-canada/services/air-quality/indoor-air-contaminants/reduce-humidity-moisture-mould.html",
+  sensirion: "https://sensirion.com/media/documents/02232963/6294E043/Info_Note_VOC_Index.pdf",
 };
 
-function limitOf(key: Key, level: "caution" | "warning", word: string): string {
-  if (key === "temperature") return word === "low" ? "Limit 64 °F · WHO housing minimum" : "Limit 78 °F · comfort band, no agency limit";
-  return LIMITS[key][level] ?? "";
+// Same numbers and sources as METRICS above, in words, for the Status panel's ⓘ.
+const LIMITS: Record<Key, Partial<Record<"caution" | "warning", Limit>>> = {
+  co2: {
+    caution: { text: "Limit 1000 ppm", source: "Health Canada", url: SRC.hcCo2 },
+    warning: { text: "Limit 2000 ppm", source: "Germany's UBA", url: SRC.uba },
+  },
+  pm25: {
+    caution: { text: "Limit 15 µg/m³", source: "WHO 24-hour guideline", url: SRC.whoAir },
+    warning: { text: "Limit 25 µg/m³", source: "EU daily limit", url: SRC.eu },
+  },
+  temperature: {},
+  humidity: { caution: { text: "Limits 30–50 %", source: "Health Canada (mould)", url: SRC.hcMould } },
+  voc: { caution: { text: "Limit 150", source: "Sensirion index", url: SRC.sensirion, note: "no agency limit" } },
+};
+
+function limitOf(key: Key, level: "caution" | "warning", word: string): Limit {
+  if (key === "temperature")
+    return word === "low"
+      ? { text: "Limit 64 °F", source: "WHO housing minimum", url: SRC.whoHousing }
+      : { text: "Limit 78 °F", note: "comfort band, no agency limit" };
+  return LIMITS[key][level] ?? { text: "" };
 }
 
 export interface RoomLine {
@@ -257,7 +284,7 @@ export function problems(config: CardConfig, states: States): Problem[] {
       const x = read(states, key, entity);
       if (x.level === "ok" || (x.level !== "offline" && LINE_ONLY.includes(key))) continue;
       if (x.level === "offline")
-        out.push({ severity: "offline", where: r.name, what: x.label, value: "no data", unit: "", path: r.path, limit: "No reading from the sensor" });
+        out.push({ severity: "offline", where: r.name, what: x.label, value: "no data", unit: "", path: r.path, limit: { text: "No reading from the sensor" } });
       // comfort readings keep their direction word ("Humidity high"); air readings don't need it
       else
         out.push({
@@ -271,10 +298,10 @@ export function problems(config: CardConfig, states: States): Problem[] {
         });
     }
     if (r.purifier && (!states[r.purifier] || states[r.purifier]!.state === "unavailable"))
-      out.push({ severity: "offline", where: r.name, what: "Purifier", value: "offline", unit: "", path: r.path, limit: "Not reachable: check its power and Wi-Fi" });
+      out.push({ severity: "offline", where: r.name, what: "Purifier", value: "offline", unit: "", path: r.path, limit: { text: "Not reachable: check its power and Wi-Fi" } });
     if (r.filter_life) {
       const n = Number.parseFloat(states[r.filter_life]?.state ?? "");
-      if (Number.isFinite(n) && n < 10) out.push({ severity: "caution", where: r.name, what: "Filter", value: String(Math.round(n)), unit: "% left", path: r.path, limit: "Limit 10 % left · time to replace it" });
+      if (Number.isFinite(n) && n < 10) out.push({ severity: "caution", where: r.name, what: "Filter", value: String(Math.round(n)), unit: "% left", path: r.path, limit: { text: "Limit 10 % left", note: "time to replace it" } });
     }
   }
   const order = (p: Problem) => config.rooms.findIndex((r) => r.name === p.where);
