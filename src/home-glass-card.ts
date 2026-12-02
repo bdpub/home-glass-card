@@ -2,11 +2,16 @@
 // Dark-cockpit rule: normal is quiet; only abnormal readings light up (amber caution, red warning).
 // Layout and sizes from the C1 "raised panel" wireframe: 4/8/12/16/24 spacing, 4 px baseline,
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
-import { type CardConfig, type Header, type Reading, type States, validate, view, watched } from "./model";
+import { homeCss, renderHome } from "./home-layout";
+import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 
 interface Hass {
   states: States;
   themes?: { darkMode?: boolean };
+  callService?: (domain: string, service: string, data?: Record<string, unknown>) => Promise<unknown>;
+  connection?: {
+    subscribeMessage: (cb: (msg: { forecast?: { temperature?: number; templow?: number }[] }) => void, msg: Record<string, unknown>) => Promise<() => void>;
+  };
 }
 
 const css = `
@@ -81,14 +86,38 @@ class HomeGlassCard extends HTMLElement {
   private config?: CardConfig;
   private last: unknown[] = [];
   private root = this.attachShadow({ mode: "open" });
+  private _hass?: Hass;
+  private today?: { temperature?: number; templow?: number };
+  private unsubscribe?: Promise<() => void>;
+
+  constructor() {
+    super();
+    // one click handler for every target: data-go = "path:/x" | "more-info:entity" | "run:script.x"
+    this.root.addEventListener("click", (e) => {
+      const go = (e.target as HTMLElement).closest<HTMLElement>("[data-go]")?.dataset.go;
+      if (!go) return;
+      const [kind, arg] = [go.slice(0, go.indexOf(":")), go.slice(go.indexOf(":") + 1)];
+      if (kind === "path") {
+        history.pushState(null, "", arg);
+        window.dispatchEvent(new CustomEvent("location-changed"));
+      } else if (kind === "more-info") {
+        this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: arg }, bubbles: true, composed: true }));
+      } else if (kind === "run") {
+        void this._hass?.callService?.(arg.split(".")[0], "turn_on", { entity_id: arg });
+      }
+    });
+  }
 
   setConfig(config: unknown) {
     this.config = validate(config);
     this.last = [];
+    this.stopForecast();
   }
 
   set hass(hass: Hass) {
+    this._hass = hass;
     if (!this.config) return;
+    if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected) this.startForecast();
     const dark = !!hass.themes?.darkMode;
     // redraw only when one of our own entities (or the theme mode) changed
     const now = [dark, ...watched(this.config).map((e) => hass.states[e])];
@@ -98,29 +127,53 @@ class HomeGlassCard extends HTMLElement {
     this.render(hass);
   }
 
+  connectedCallback() {
+    if (this._hass && this.config?.layout === "home" && this.config.weather && !this.unsubscribe) this.startForecast();
+  }
+
+  disconnectedCallback() {
+    this.stopForecast();
+  }
+
+  /** Today's high/low come from the weather entity's daily forecast (a subscription, not a state attribute). */
+  private startForecast() {
+    const conn = this._hass?.connection;
+    if (!conn || !this.config?.weather) return;
+    this.unsubscribe = conn
+      .subscribeMessage(
+        (msg) => {
+          this.today = msg.forecast?.[0];
+          if (this._hass) this.render(this._hass);
+        },
+        { type: "weather/subscribe_forecast", forecast_type: "daily", entity_id: this.config.weather },
+      )
+      .catch(() => () => {});
+  }
+
+  private stopForecast() {
+    void this.unsubscribe?.then((u) => u());
+    this.unsubscribe = undefined;
+  }
+
   private render(hass: Hass) {
-    const rooms = view(this.config!, hass.states);
+    const config = this.config!;
+    if (config.layout === "home") {
+      this.root.innerHTML = `<style>${homeCss}</style>${renderHome(homeView(config, hass.states, this.today), config)}`;
+      return;
+    }
+    const rooms = view(config, hass.states);
     this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms
       .map(
-        (r, i) =>
-          `<button class="room" data-i="${i}" aria-label="${esc(r.label)}"><div class="hd"><span class="nm">${esc(r.name)}</span>${header(r.header)}</div><div class="wells">${row(
-            "r1",
-            r.primary,
-          )}${row("r2", r.secondary)}</div></button>`,
+        (r) =>
+          `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc(r.label)}"><div class="hd"><span class="nm">${esc(r.name)}</span>${header(
+            r.header,
+          )}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`,
       )
       .join("")}</div>`;
-    this.root.querySelectorAll<HTMLButtonElement>(".room").forEach((b) =>
-      b.addEventListener("click", () => {
-        const path = rooms[Number(b.dataset.i)]?.path;
-        if (!path) return;
-        history.pushState(null, "", path);
-        window.dispatchEvent(new CustomEvent("location-changed"));
-      }),
-    );
   }
 
   getCardSize() {
-    return (this.config?.rooms.length ?? 1) * 4;
+    return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;
   }
 
   getGridOptions() {

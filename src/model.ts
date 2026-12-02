@@ -7,11 +7,20 @@ export interface RoomConfig {
   temperature?: string;
   humidity?: string;
   voc?: string;
+  purifier?: string; // fan entity: "unavailable" → Offline
+  filter_life?: string; // % sensor: < 10 → Caution
   path?: string; // dashboard path to open on tap
 }
 
 export interface CardConfig {
+  layout?: "rooms" | "home";
   rooms: RoomConfig[];
+  // home layout only
+  status_path?: string; // where the Status head and "+N more" go (e.g. /air-quality)
+  max_problems?: number; // problem lines shown before "+N more" (default 5)
+  lights?: { entities: string[]; path?: string };
+  weather?: string;
+  sunset?: string; // script to run from the Sunset tile
 }
 
 export interface EntityState {
@@ -42,7 +51,7 @@ const METRICS: Record<Key, MetricDef> = {
   co2: { key: "co2", label: "CO₂", unit: "ppm", level: (v) => (v >= 1200 ? "warning" : v >= 800 ? "caution" : "ok"), word: () => "high" },
   pm25: { key: "pm25", label: "PM2.5", unit: "µg/m³", level: (v) => (v >= 35 ? "warning" : v >= 12 ? "caution" : "ok"), word: () => "high" },
   temperature: { key: "temperature", label: "Temp", unit: "°F", level: (v) => (v < 64 || v > 78 ? "caution" : "ok"), word: (v) => (v < 64 ? "low" : "high") },
-  humidity: { key: "humidity", label: "Humidity", unit: "%", level: (v) => (v < 30 || v > 60 ? "caution" : "ok"), word: (v) => (v < 30 ? "low" : "high") },
+  humidity: { key: "humidity", label: "Humidity", unit: "%", level: (v) => (v < 30 || v > 65 ? "caution" : "ok"), word: (v) => (v < 30 ? "low" : "high") },
   voc: { key: "voc", label: "VOC", unit: "", level: (v) => (v >= 250 ? "warning" : v >= 150 ? "caution" : "ok"), word: () => "high" },
 };
 
@@ -81,7 +90,10 @@ export function validate(config: unknown): CardConfig {
 
 /** Every entity the card reads, so it can skip redraws when none of them changed. */
 export function watched(config: CardConfig): string[] {
-  return config.rooms.flatMap((r) => [...PRIMARY, ...SECONDARY].map((k) => r[k]).filter((e): e is string => !!e));
+  const rooms = config.rooms.flatMap((r) =>
+    [...PRIMARY, ...SECONDARY, "purifier" as const, "filter_life" as const].map((k) => r[k]).filter((e): e is string => !!e),
+  );
+  return [...rooms, ...(config.lights?.entities ?? []), ...[config.weather, config.sunset].filter((e): e is string => !!e)];
 }
 
 function read(states: States, key: Key, entity: string): Reading {
@@ -116,4 +128,121 @@ export function view(config: CardConfig, states: States): RoomView[] {
     const status = header.kind === "alert" ? header.level : header.kind === "offline" ? "sensor offline" : `air ${header.grade}`;
     return { name: r.name, path: r.path, header, primary, secondary, label: [r.name, status, ...spoken].join(", ") };
   });
+}
+
+// ---------- home layout: overview first, details on demand ----------
+
+export type Severity = "warning" | "caution" | "offline";
+
+/** One line in the Status panel: where · what · value. */
+export interface Problem {
+  severity: Severity;
+  where: string;
+  what: string;
+  value: string;
+  unit: string;
+  path?: string;
+}
+
+export interface RoomLine {
+  name: string;
+  path?: string;
+  temperature?: Reading;
+  humidity?: Reading;
+}
+
+export interface HomeView {
+  problems: Problem[]; // all of them, worst first
+  shown: Problem[]; // the ones that fit
+  more: number; // how many are behind "+N more"
+  counts: string; // "1 warning, 2 cautions, 1 offline"
+  worst: Severity | "ok";
+  rooms: RoomLine[];
+  lights?: { on: string[]; path?: string };
+  weather?: { condition: string; temperature: string; unit: string; high?: string; low?: string };
+}
+
+const SEV_ORDER: Record<Severity, number> = { warning: 0, caution: 1, offline: 2 };
+
+export function problems(config: CardConfig, states: States): Problem[] {
+  const out: Problem[] = [];
+  for (const r of config.rooms) {
+    for (const key of [...PRIMARY, ...SECONDARY]) {
+      const entity = r[key];
+      if (!entity) continue;
+      const x = read(states, key, entity);
+      if (x.level === "ok") continue;
+      if (x.level === "offline") out.push({ severity: "offline", where: r.name, what: x.label, value: "no data", unit: "", path: r.path });
+      // comfort readings keep their direction word ("Humidity high"); air readings don't need it
+      else
+        out.push({
+          severity: x.level,
+          where: r.name,
+          what: key === "temperature" || key === "humidity" ? `${x.label} ${x.word}` : x.label,
+          value: x.value,
+          unit: x.unit,
+          path: r.path,
+        });
+    }
+    if (r.purifier && (!states[r.purifier] || states[r.purifier]!.state === "unavailable"))
+      out.push({ severity: "offline", where: r.name, what: "Purifier", value: "offline", unit: "", path: r.path });
+    if (r.filter_life) {
+      const n = Number.parseFloat(states[r.filter_life]?.state ?? "");
+      if (Number.isFinite(n) && n < 10) out.push({ severity: "caution", where: r.name, what: "Filter", value: String(Math.round(n)), unit: "% left", path: r.path });
+    }
+  }
+  const order = (p: Problem) => config.rooms.findIndex((r) => r.name === p.where);
+  return out.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || order(a) - order(b));
+}
+
+const CONDITIONS: Record<string, string> = {
+  "clear-night": "Clear", cloudy: "Cloudy", exceptional: "Exceptional", fog: "Fog", hail: "Hail", lightning: "Lightning",
+  "lightning-rainy": "Thunderstorms", partlycloudy: "Partly cloudy", pouring: "Pouring", rainy: "Rain", snowy: "Snow",
+  "snowy-rainy": "Sleet", sunny: "Sunny", windy: "Windy", "windy-variant": "Windy",
+};
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 || word === "offline" ? "" : "s"}`;
+
+/** forecastToday: today's daily forecast entry, if the card has subscribed to it. */
+export function homeView(config: CardConfig, states: States, forecastToday?: { temperature?: number; templow?: number }): HomeView {
+  const all = problems(config, states);
+  const cap = Math.max(1, config.max_problems ?? 5);
+  // never hide just one line behind "+1 more": show it instead
+  const shown = all.length <= cap + 1 ? all : all.slice(0, cap);
+  const n = (s: Severity) => all.filter((p) => p.severity === s).length;
+  const counts = (["warning", "caution", "offline"] as Severity[])
+    .filter((s) => n(s))
+    .map((s) => plural(n(s), s))
+    .join(", ");
+  const worst: HomeView["worst"] = all[0]?.severity ?? "ok";
+
+  const rooms = config.rooms.map((r) => ({
+    name: r.name,
+    path: r.path,
+    temperature: r.temperature ? read(states, "temperature", r.temperature) : undefined,
+    humidity: r.humidity ? read(states, "humidity", r.humidity) : undefined,
+  }));
+
+  const lights = config.lights && {
+    path: config.lights.path,
+    on: config.lights.entities
+      .filter((e) => states[e]?.state === "on")
+      .map((e) => (states[e]!.attributes.friendly_name as string | undefined) ?? e),
+  };
+
+  let weather: HomeView["weather"];
+  const w = config.weather ? states[config.weather] : undefined;
+  if (w) {
+    const t = Number(w.attributes.temperature);
+    const r = (v?: number) => (v == null || !Number.isFinite(v) ? undefined : String(Math.round(v)));
+    weather = {
+      condition: CONDITIONS[w.state] ?? w.state,
+      temperature: Number.isFinite(t) ? String(Math.round(t)) : "–",
+      unit: (w.attributes.temperature_unit as string | undefined) ?? "°",
+      high: r(forecastToday?.temperature),
+      low: r(forecastToday?.templow),
+    };
+  }
+
+  return { problems: all, shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
 }
