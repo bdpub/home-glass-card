@@ -229,7 +229,7 @@ function renderHome(v, config) {
   let tiles = "";
   if (v.lights) {
     const n = v.lights.on.length;
-    tiles += tile(v.lights.path ? "path:" + v.lights.path : "", n ? "mdi:lightbulb-group" : "mdi:lightbulb-group-off-outline", "Lights", n ? `${n} on <span class="sub">${esc(v.lights.on.join(", "))}</span>` : "All off", n ? `Lights: ${n} on, ${v.lights.on.join(", ")}` : "Lights: all off", n ? "on" : "");
+    tiles += tile(v.lights.path ? "path:" + v.lights.path : "", n ? "mdi:lightbulb-group" : "mdi:lightbulb-group-off-outline", "Lights", n ? `${n} on` : "All off", n ? `Lights: ${n} on, ${v.lights.on.join(", ")}` : "Lights: all off", n ? "on" : "");
   }
   for (const a of actionsOf(config))
     tiles += tile("run:" + a.script, a.icon ?? "mdi:play-circle-outline", a.name, esc(a.description ?? ""), `${a.name}${a.description ? ": " + a.description : ""}`);

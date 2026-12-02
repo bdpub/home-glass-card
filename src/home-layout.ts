@@ -118,7 +118,7 @@ export function renderHome(v: HomeView, config: CardConfig): string {
       v.lights.path ? "path:" + v.lights.path : "",
       n ? "mdi:lightbulb-group" : "mdi:lightbulb-group-off-outline",
       "Lights",
-      n ? `${n} on <span class="sub">${esc(v.lights.on.join(", "))}</span>` : "All off",
+      n ? `${n} on` : "All off", // which ones: tap through to the Lights screen
       n ? `Lights: ${n} on, ${v.lights.on.join(", ")}` : "Lights: all off",
       n ? "on" : "",
     );
