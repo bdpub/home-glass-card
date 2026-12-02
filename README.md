@@ -11,12 +11,12 @@ aligned table, one per line, grouped ▲ Warning / ● Caution / ◌ Offline:
 ```
 2 warnings, 3 cautions, 1 offline
 ▲ Warning
-  Bedroom        VOC            260
+  Bedroom        CO₂            2100 ppm
   Andrew's Room  PM2.5          41 µg/m³
 ● Caution
-  Bedroom        CO₂            950 ppm
-                 Filter         6 % left
-  Andrew's Room  Humidity high  68 %
+  Bedroom        Filter         6 % left
+  Andrew's Room  VOC            180
+  Living Room    Temp low       61 °F
 ◌ Offline
   Living Room    PM2.5          no data
 ```
@@ -82,13 +82,20 @@ Every reading is optional; leave one out and its well isn't shown.
 
 ## Thresholds
 
-| Reading | Caution (amber) | Warning (red) |
-| --- | --- | --- |
-| CO₂ | ≥ 800 ppm | ≥ 1200 ppm |
-| PM2.5 | ≥ 12 µg/m³ | ≥ 35 µg/m³ |
-| VOC index | ≥ 150 | ≥ 250 |
-| Temperature | < 64 or > 78 °F | — |
-| Humidity | < 30 or > 65 % | — |
+Pinned 2026-12-01 from Health Canada, the WHO, the EU and Germany's UBA (US EPA deliberately not
+used). Change them only on purpose.
+
+| Reading | Caution (amber) | Warning (red) | Source |
+| --- | --- | --- | --- |
+| CO₂ | ≥ 1000 ppm | ≥ 2000 ppm | Health Canada residential limit (2021); UBA indoor guide values |
+| PM2.5 | ≥ 15 µg/m³ | ≥ 25 µg/m³ | WHO 2021 24-hour guideline; EU Directive 2024/2881 daily limit |
+| VOC index | ≥ 150 | — | Relative to the sensor's own average; no agency limit, so never red |
+| Temperature | < 64 °F | — | WHO housing guidelines (18 °C minimum) |
+| Temperature | > 78 °F | — | Comfort band (no agency source) |
+| Humidity | < 30 or > 50 % | — | Health Canada (mould) |
+
+Humidity is chronic rather than act-now, so it is flagged on its own (underlined on the room line,
+amber well on the room card) but never fills the Status panel or raises a room's Caution chip.
 
 "Air good / moderate / poor" in the header follows CO₂ and PM2.5.
 

@@ -7,7 +7,7 @@ const base = {
   "sensor.co2": st("438", "ppm"),
   "sensor.pm": st("0.0", "µg/m³"),
   "sensor.t": st("72.32", "°F"),
-  "sensor.h": st("53.87", "%"),
+  "sensor.h": st("45.2", "%"),
   "sensor.voc": st("34"),
 };
 const room = { name: "Living Room", co2: "sensor.co2", pm25: "sensor.pm", temperature: "sensor.t", humidity: "sensor.h", voc: "sensor.voc", path: "/x" };
@@ -18,19 +18,25 @@ describe("model", () => {
     const v = one(base);
     expect(v.header).toEqual({ kind: "air", grade: "good" });
     expect(v.primary.map((x) => `${x.label} ${x.value}${x.unit}`)).toEqual(["CO₂ 438ppm", "PM2.5 0µg/m³"]);
-    expect(v.secondary.map((x) => `${x.label} ${x.value}${x.unit}`)).toEqual(["Temp 72°F", "Humidity 54%", "VOC 34"]);
+    expect(v.secondary.map((x) => `${x.label} ${x.value}${x.unit}`)).toEqual(["Temp 72°F", "Humidity 45%", "VOC 34"]);
     expect([...v.primary, ...v.secondary].every((x) => x.level === "ok" && x.word === "")).toBe(true);
   });
 
-  test("CO₂ 950 and VOC 260: caution + warning lights, header shows the worst", () => {
-    const v = one({ ...base, "sensor.co2": st("950", "ppm"), "sensor.voc": st("260") });
+  test("CO₂ 1050 caution, PM2.5 30 warning: header shows the worst", () => {
+    const v = one({ ...base, "sensor.co2": st("1050", "ppm"), "sensor.pm": st("30", "µg/m³") });
     expect(v.primary[0]).toMatchObject({ level: "caution", word: "high" });
-    expect(v.secondary[2]).toMatchObject({ level: "warning", word: "high" });
+    expect(v.primary[1]).toMatchObject({ level: "warning", word: "high" });
     expect(v.header).toEqual({ kind: "alert", level: "warning" });
   });
 
-  test("PM2.5 41 is a warning", () => {
-    expect(one({ ...base, "sensor.pm": st("41", "µg/m³") }).primary[1].level).toBe("warning");
+  test("pinned limits: CO₂ 1000/2000 (Health Canada, UBA), PM2.5 15/25 (WHO, EU)", () => {
+    const lv = (k: string, s: string) => one({ ...base, [k]: st(s) });
+    expect(["999", "1000", "1999", "2000"].map((s) => lv("sensor.co2", s).primary[0].level)).toEqual(["ok", "caution", "caution", "warning"]);
+    expect(["14.9", "15", "24.9", "25"].map((s) => lv("sensor.pm", s).primary[1].level)).toEqual(["ok", "caution", "caution", "warning"]);
+  });
+
+  test("VOC has no agency limit: caution at most", () => {
+    expect(["149", "150", "500"].map((s) => one({ ...base, "sensor.voc": st(s) }).secondary[2].level)).toEqual(["ok", "caution", "caution"]);
   });
 
   test("comfort bands say low or high", () => {
@@ -48,7 +54,7 @@ describe("model", () => {
   });
 
   test("an alert outranks an offline sensor in the header", () => {
-    const v = one({ ...base, "sensor.pm": st("unavailable"), "sensor.co2": st("1300", "ppm") });
+    const v = one({ ...base, "sensor.pm": st("unavailable"), "sensor.co2": st("2100", "ppm") });
     expect(v.header).toEqual({ kind: "alert", level: "warning" });
   });
 
@@ -59,7 +65,7 @@ describe("model", () => {
   });
 
   test("accessible label reads every value with its label", () => {
-    expect(one(base).label).toBe("Living Room, air good, CO₂ 438 ppm, PM2.5 0 µg/m³, Temp 72 °F, Humidity 54 %, VOC 34");
+    expect(one(base).label).toBe("Living Room, air good, CO₂ 438 ppm, PM2.5 0 µg/m³, Temp 72 °F, Humidity 45 %, VOC 34");
   });
 
   test("watched lists exactly the configured entities", () => {
@@ -101,7 +107,7 @@ describe("home view", () => {
     const v = homeView(validate(home), hs, { temperature: 61, templow: 53 });
     expect(v.problems).toEqual([]);
     expect(v.worst).toBe("ok");
-    expect(v.rooms.map((r) => `${r.name} ${r.temperature?.value ?? "-"} ${r.humidity?.value}`)).toEqual(["Living Room 72 54", "Bedroom - 58"]);
+    expect(v.rooms.map((r) => `${r.name} ${r.temperature?.value ?? "-"} ${r.humidity?.value}`)).toEqual(["Living Room 72 45", "Bedroom - 58"]);
     expect(v.lights).toEqual({ path: "/lights", on: ["Kitchen", "Front door"] });
     expect(v.weather).toEqual({ condition: "Partly cloudy", temperature: "55", unit: "°F", high: "61", low: "53" });
   });
@@ -109,29 +115,34 @@ describe("home view", () => {
   test("problems: one per line, worst first, then room order; comfort keeps its direction", () => {
     const ps = problems(validate(home), {
       ...hs,
-      "sensor.co2b": st("950", "ppm"),
-      "sensor.voc": st("260"),
+      "sensor.co2b": st("1100", "ppm"),
+      "sensor.pm": st("30"),
       "sensor.hb": st("70", "%"),
-      "sensor.pm": st("unavailable"),
+      "sensor.voc": st("unavailable"),
       "sensor.f": st("6", "%"),
       "fan.lr": st("unavailable"),
     });
     expect(ps.map((p) => `${p.severity} | ${p.where} | ${p.what} | ${p.value}${p.unit ? " " + p.unit : ""}`)).toEqual([
-      "warning | Living Room | VOC | 260",
+      "warning | Living Room | PM2.5 | 30 µg/m³",
       "caution | Living Room | Filter | 6 % left",
-      "caution | Bedroom | CO₂ | 950 ppm",
-      "caution | Bedroom | Humidity high | 70 %",
-      "offline | Living Room | PM2.5 | no data",
+      "caution | Bedroom | CO₂ | 1100 ppm",
+      "offline | Living Room | VOC | no data",
       "offline | Living Room | Purifier | offline",
     ]);
   });
 
-  test("humidity limit is 65 %", () => {
-    expect(problems(validate(home), { ...hs, "sensor.hb": st("61", "%") })).toEqual([]);
+  test("humidity above 50 % flags the room line only, not the Status panel", () => {
+    const v = homeView(validate(home), { ...hs, "sensor.hb": st("62", "%") });
+    expect(v.problems).toEqual([]);
+    expect(v.rooms[1].humidity).toMatchObject({ value: "62", level: "caution", word: "high" });
+    expect(homeView(validate(home), { ...hs, "sensor.hb": st("unavailable") }).problems.map((p) => p.what)).toEqual(["Humidity"]);
+    const r = one({ ...base, "sensor.h": st("62", "%") });
+    expect(r.secondary[1].level).toBe("caution");
+    expect(r.header).toEqual({ kind: "air", grade: "good" });
   });
 
   test("cap: +N more, but never hide a single line", () => {
-    const many = { ...hs, "sensor.co2": st("1300", "ppm"), "sensor.pm": st("40"), "sensor.voc": st("300"), "sensor.co2b": st("900", "ppm"), "sensor.t": st("90", "°F") };
+    const many = { ...hs, "sensor.co2": st("2100", "ppm"), "sensor.pm": st("40"), "sensor.co2b": st("2500", "ppm"), "sensor.voc": st("300"), "sensor.t": st("90", "°F") };
     const v = homeView(validate({ ...home, max_problems: 3 }), many);
     expect(v.problems).toHaveLength(5);
     expect(v.shown).toHaveLength(3);

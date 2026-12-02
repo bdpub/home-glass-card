@@ -53,15 +53,25 @@ interface MetricDef {
   word: (v: number) => "high" | "low";
 }
 
-// Thresholds: CO₂ and PM2.5 from common indoor guidance / US EPA 24 h bands; VOC index per Sensirion
-// (100 = the sensor's own 24 h average); comfort bands for temperature and humidity.
+// Thresholds (pinned 2026-12-01; US EPA deliberately not used). Sources:
+//   CO₂   caution ≥ 1000 ppm: Health Canada residential long-term limit (2021); UBA "hygienically conspicuous"
+//         warning ≥ 2000 ppm: German UBA indoor guide value, "hygienically unacceptable"
+//   PM2.5 caution ≥ 15 µg/m³: WHO 2021 24-hour guideline
+//         warning ≥ 25 µg/m³: EU Directive 2024/2881 daily limit (2030), = WHO interim target 4
+//   Humidity 30–50 %: Health Canada (mould). Shown on the room line only, never in the Status panel.
+//   Temperature < 64 °F (18 °C): WHO housing guidelines (2018); > 78 °F is a comfort band, no agency source.
+//   VOC index: relative to the sensor's own 24 h average (Sensirion: 100 = average); no agency limit,
+//         so it can reach Caution but never Warning.
 const METRICS: Record<Key, MetricDef> = {
-  co2: { key: "co2", label: "CO₂", unit: "ppm", level: (v) => (v >= 1200 ? "warning" : v >= 800 ? "caution" : "ok"), word: () => "high" },
-  pm25: { key: "pm25", label: "PM2.5", unit: "µg/m³", level: (v) => (v >= 35 ? "warning" : v >= 12 ? "caution" : "ok"), word: () => "high" },
+  co2: { key: "co2", label: "CO₂", unit: "ppm", level: (v) => (v >= 2000 ? "warning" : v >= 1000 ? "caution" : "ok"), word: () => "high" },
+  pm25: { key: "pm25", label: "PM2.5", unit: "µg/m³", level: (v) => (v >= 25 ? "warning" : v >= 15 ? "caution" : "ok"), word: () => "high" },
   temperature: { key: "temperature", label: "Temp", unit: "°F", level: (v) => (v < 64 || v > 78 ? "caution" : "ok"), word: (v) => (v < 64 ? "low" : "high") },
-  humidity: { key: "humidity", label: "Humidity", unit: "%", level: (v) => (v < 30 || v > 65 ? "caution" : "ok"), word: (v) => (v < 30 ? "low" : "high") },
-  voc: { key: "voc", label: "VOC", unit: "", level: (v) => (v >= 250 ? "warning" : v >= 150 ? "caution" : "ok"), word: () => "high" },
+  humidity: { key: "humidity", label: "Humidity", unit: "%", level: (v) => (v < 30 || v > 50 ? "caution" : "ok"), word: (v) => (v < 30 ? "low" : "high") },
+  voc: { key: "voc", label: "VOC", unit: "", level: (v) => (v >= 150 ? "caution" : "ok"), word: () => "high" },
 };
+
+/** Readings flagged on their own line but kept out of the Status panel (chronic, not act-now). */
+const LINE_ONLY: Key[] = ["humidity"];
 
 /** Primary readings get the large wells; secondary the small ones (owner's size hierarchy). */
 const PRIMARY: Key[] = ["co2", "pm25"];
@@ -127,11 +137,14 @@ const RANK: Record<Level, number> = { ok: 0, offline: 0, caution: 1, warning: 2 
 export function view(config: CardConfig, states: States): RoomView[] {
   return config.rooms.map((r) => {
     const pick = (keys: Key[]) => keys.filter((k) => r[k]).map((k) => read(states, k, r[k]!));
+    const keysOf = (room: RoomConfig) => [...PRIMARY, ...SECONDARY].filter((k) => room[k]);
     const primary = pick(PRIMARY);
     const secondary = pick(SECONDARY);
     const all = [...primary, ...secondary];
+    // line-only readings (humidity) light their own well but don't raise the room's chip
+    const raises = keysOf(r).filter((k) => !LINE_ONLY.includes(k)).map((k) => all.find((x) => x.label === METRICS[k].label)!);
 
-    const worst = all.reduce((w, x) => Math.max(w, RANK[x.level]), 0);
+    const worst = raises.reduce((w, x) => Math.max(w, RANK[x.level]), 0);
     // grade: worst of the action readings (CO₂, PM2.5); quiet text when nothing is flagged
     const g = primary.reduce((w, x) => Math.max(w, RANK[x.level]), 0);
     const header: Header = worst
@@ -187,7 +200,7 @@ export function problems(config: CardConfig, states: States): Problem[] {
       const entity = r[key];
       if (!entity) continue;
       const x = read(states, key, entity);
-      if (x.level === "ok") continue;
+      if (x.level === "ok" || (x.level !== "offline" && LINE_ONLY.includes(key))) continue;
       if (x.level === "offline") out.push({ severity: "offline", where: r.name, what: x.label, value: "no data", unit: "", path: r.path });
       // comfort readings keep their direction word ("Humidity high"); air readings don't need it
       else

@@ -1,11 +1,12 @@
 // src/model.ts
 var METRICS = {
-  co2: { key: "co2", label: "CO₂", unit: "ppm", level: (v) => v >= 1200 ? "warning" : v >= 800 ? "caution" : "ok", word: () => "high" },
-  pm25: { key: "pm25", label: "PM2.5", unit: "µg/m³", level: (v) => v >= 35 ? "warning" : v >= 12 ? "caution" : "ok", word: () => "high" },
+  co2: { key: "co2", label: "CO₂", unit: "ppm", level: (v) => v >= 2000 ? "warning" : v >= 1000 ? "caution" : "ok", word: () => "high" },
+  pm25: { key: "pm25", label: "PM2.5", unit: "µg/m³", level: (v) => v >= 25 ? "warning" : v >= 15 ? "caution" : "ok", word: () => "high" },
   temperature: { key: "temperature", label: "Temp", unit: "°F", level: (v) => v < 64 || v > 78 ? "caution" : "ok", word: (v) => v < 64 ? "low" : "high" },
-  humidity: { key: "humidity", label: "Humidity", unit: "%", level: (v) => v < 30 || v > 65 ? "caution" : "ok", word: (v) => v < 30 ? "low" : "high" },
-  voc: { key: "voc", label: "VOC", unit: "", level: (v) => v >= 250 ? "warning" : v >= 150 ? "caution" : "ok", word: () => "high" }
+  humidity: { key: "humidity", label: "Humidity", unit: "%", level: (v) => v < 30 || v > 50 ? "caution" : "ok", word: (v) => v < 30 ? "low" : "high" },
+  voc: { key: "voc", label: "VOC", unit: "", level: (v) => v >= 150 ? "caution" : "ok", word: () => "high" }
 };
+var LINE_ONLY = ["humidity"];
 var PRIMARY = ["co2", "pm25"];
 var SECONDARY = ["temperature", "humidity", "voc"];
 function validate(config) {
@@ -39,10 +40,12 @@ var RANK = { ok: 0, offline: 0, caution: 1, warning: 2 };
 function view(config, states) {
   return config.rooms.map((r) => {
     const pick = (keys) => keys.filter((k) => r[k]).map((k) => read(states, k, r[k]));
+    const keysOf = (room) => [...PRIMARY, ...SECONDARY].filter((k) => room[k]);
     const primary = pick(PRIMARY);
     const secondary = pick(SECONDARY);
     const all = [...primary, ...secondary];
-    const worst = all.reduce((w, x) => Math.max(w, RANK[x.level]), 0);
+    const raises = keysOf(r).filter((k) => !LINE_ONLY.includes(k)).map((k) => all.find((x) => x.label === METRICS[k].label));
+    const worst = raises.reduce((w, x) => Math.max(w, RANK[x.level]), 0);
     const g = primary.reduce((w, x) => Math.max(w, RANK[x.level]), 0);
     const header = worst ? { kind: "alert", level: worst === 2 ? "warning" : "caution" } : all.some((x) => x.level === "offline") ? { kind: "offline" } : { kind: "air", grade: ["good", "moderate", "poor"][g] };
     const spoken = all.map((x) => `${x.label} ${x.value}${x.unit ? " " + x.unit : ""}${x.word ? " " + x.word : ""}${x.level === "offline" ? " offline" : ""}`);
@@ -59,7 +62,7 @@ function problems(config, states) {
       if (!entity)
         continue;
       const x = read(states, key, entity);
-      if (x.level === "ok")
+      if (x.level === "ok" || x.level !== "offline" && LINE_ONLY.includes(key))
         continue;
       if (x.level === "offline")
         out.push({ severity: "offline", where: r.name, what: x.label, value: "no data", unit: "", path: r.path });
