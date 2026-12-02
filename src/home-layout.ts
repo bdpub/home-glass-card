@@ -198,7 +198,8 @@ function roomsBlock(v: HomeView): string {
 const tile = (go: string, ic: string, name: string, state: string, label: string, cls = "") =>
   `<button class="tile ${cls}" data-go="${go}" aria-label="${esc(label)}">${icon(ic)}<span class="tx"><span class="tn">${esc(name)}</span><span class="ts">${state}</span></span></button>`;
 
-export function renderHome(v: HomeView, config: CardConfig): string {
+/** activity: the Activity button's HTML (from history.ts), placed full width just above Weather. */
+export function renderHome(v: HomeView, config: CardConfig, activity = ""): string {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
   let tiles = "";
   if (v.lights) {
@@ -214,6 +215,7 @@ export function renderHome(v: HomeView, config: CardConfig): string {
   }
   for (const a of actionsOf(config))
     tiles += tile("run:" + a.script, a.icon ?? "mdi:play-circle-outline", a.name, esc(a.description ?? ""), `${a.name}${a.description ? ": " + a.description : ""}`);
+  if (activity) tiles += `<div class="full">${activity}</div>`;
   if (v.weather && config.weather) {
     const w = v.weather;
     const hl = w.high && w.low ? ` <span class="sub">H ${esc(w.high)}° L ${esc(w.low)}°</span>` : "";

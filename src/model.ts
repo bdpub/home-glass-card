@@ -33,6 +33,7 @@ export interface CardConfig {
   weather?: string;
   sunset?: string; // script to run from the Sunset tile (shorthand for one `actions` entry)
   actions?: ActionConfig[]; // one-tap tiles that run a script
+  activity?: { name?: string; path?: string; logs: { entity: string; label: string }[] }; // Activity button, drawn above Weather
 }
 
 export interface ActionConfig {

@@ -370,3 +370,12 @@ describe("house-wide Activity (several logs merged)", () => {
     expect(() => validate({ layout: "history", logs: [{ entity: "input_text.a" }] })).toThrow();
   });
 });
+
+describe("Home: Activity button above Weather", () => {
+  test("the activity HTML is placed full width just before the Weather tile", () => {
+    const html = renderHome(homeView(validate(home), hs), validate(home), '<button class="hb">ACT</button>');
+    expect(html).toContain('<div class="full"><button class="hb">ACT</button></div>');
+    expect(html.indexOf("ACT")).toBeLessThan(html.indexOf("Weather"));
+    expect(renderHome(homeView(validate(home), hs), validate(home))).not.toContain('class="hb"');
+  });
+});

@@ -56,6 +56,11 @@ lights:
   entities: [light.living_room_couch, light.kitchen_kitchen]
 weather: weather.home
 sunset: script.sunset              # shorthand for the first action tile
+activity:                          # optional: Activity button (newest event across logs), above Weather
+  name: Activity
+  path: /my-home/activity
+  logs:
+    - {entity: input_text.winix_living_room_log, label: Living Room purifier}
 actions:                           # more one-tap tiles that run a script
   - name: Adaptive Lighting
     script: script.adaptive_lighting

@@ -156,7 +156,20 @@ class HomeGlassCard extends HTMLElement {
   private histState: unknown[] = [];
   private logsOf() {
     const c = this.config!;
+    if (c.layout === "home") return c.activity?.logs ?? [];
     return c.logs?.length ? c.logs : [{ entity: c.entity!, label: "" }];
+  }
+  private historyItems() {
+    const c = this.config!;
+    // merging several logs is presentation: each keeps its own entries; the label says where an event happened
+    const multi = c.layout === "home" || !!c.logs?.length;
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), Date.now());
+  }
+  /** Home layout: the Activity button (newest event across the activity logs). */
+  private activityHtml(): string {
+    const a = this.config?.activity;
+    if (!a?.logs?.length) return "";
+    return renderHistoryButton(this.historyItems(), Date.now(), a.name ?? "Activity", a.path ? "path:" + a.path : "");
   }
   private timer?: number;
   private async loadHistory() {
@@ -190,10 +203,12 @@ class HomeGlassCard extends HTMLElement {
   }
   private renderHistory() {
     const c = this.config!;
+    if (c.layout === "home") {
+      if (this._hass) this.render(this._hass);
+      return;
+    }
     const now = Date.now();
-    // merging several logs is presentation: each keeps its own entries; the label says where an event happened
-    const multi = !!c.logs?.length;
-    const items = pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), now);
+    const items = this.historyItems();
     this.root.innerHTML = `<style>${historyCss}</style>${
       c.mode === "list" ? renderHistoryList(items, now, c.name ?? "History") : renderHistoryButton(items, now, c.name ?? "History", c.path ? "path:" + c.path : "")
     }`;
@@ -214,6 +229,8 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     this.last = [];
+    this.histState = [];
+    if (this.config.activity?.logs?.length && this.isConnected && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
     this.stopForecast();
   }
 
@@ -229,6 +246,13 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected) this.startForecast();
+    if (this.config.layout === "home" && this.config.activity?.logs?.length) {
+      const logs = this.logsOf().map((l) => hass.states[l.entity]);
+      if (logs.length !== this.histState.length || logs.some((x, i) => x !== this.histState[i])) {
+        this.histState = logs;
+        void this.loadHistory(); // re-renders when the history arrives
+      }
+    }
     const dark = !!hass.themes?.darkMode;
     // redraw only when one of our own entities (or the theme mode) changed
     const now = [dark, ...watched(this.config).map((e) => hass.states[e])];
@@ -241,7 +265,8 @@ class HomeGlassCard extends HTMLElement {
   connectedCallback() {
     this.syncTabs();
     // relative times and "waiting…" → "not applied" move with the clock
-    if (this.config?.layout === "history" && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
+    if ((this.config?.layout === "history" || this.config?.activity?.logs?.length) && this.timer == null)
+      this.timer = window.setInterval(() => this.renderHistory(), 60_000);
     window.addEventListener("location-changed", this.onLocation);
     window.addEventListener("popstate", this.onLocation);
     this.onLocation();
@@ -285,10 +310,10 @@ class HomeGlassCard extends HTMLElement {
     if (config.layout === "home") {
       // the dialog lives outside the re-rendered part, so a state update never closes an open sheet
       if (!this.root.querySelector("#home")) {
-        this.root.innerHTML = `<style>${homeCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+        this.root.innerHTML = `<style>${homeCss}${historyCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
         this.wireSheet(this.root.querySelector<HTMLDialogElement>("dialog.sheet")!);
       }
-      this.root.querySelector("#home")!.innerHTML = renderHome(homeView(config, hass.states, this.today), config);
+      this.root.querySelector("#home")!.innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml());
       return;
     }
     const rooms = view(config, hass.states);

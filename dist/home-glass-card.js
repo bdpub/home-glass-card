@@ -369,7 +369,7 @@ function roomsBlock(v) {
   }).join("")}</div>`;
 }
 var tile = (go, ic, name, state, label, cls = "") => `<button class="tile ${cls}" data-go="${go}" aria-label="${esc(label)}">${icon(ic)}<span class="tx"><span class="tn">${esc(name)}</span><span class="ts">${state}</span></span></button>`;
-function renderHome(v, config) {
+function renderHome(v, config, activity = "") {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
   let tiles = "";
   if (v.lights) {
@@ -378,6 +378,8 @@ function renderHome(v, config) {
   }
   for (const a of actionsOf(config))
     tiles += tile("run:" + a.script, a.icon ?? "mdi:play-circle-outline", a.name, esc(a.description ?? ""), `${a.name}${a.description ? ": " + a.description : ""}`);
+  if (activity)
+    tiles += `<div class="full">${activity}</div>`;
   if (v.weather && config.weather) {
     const w = v.weather;
     const hl = w.high && w.low ? ` <span class="sub">H ${esc(w.high)}° L ${esc(w.low)}°</span>` : "";
@@ -723,7 +725,20 @@ class HomeGlassCard extends HTMLElement {
   histState = [];
   logsOf() {
     const c = this.config;
+    if (c.layout === "home")
+      return c.activity?.logs ?? [];
     return c.logs?.length ? c.logs : [{ entity: c.entity, label: "" }];
+  }
+  historyItems() {
+    const c = this.config;
+    const multi = c.layout === "home" || !!c.logs?.length;
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), Date.now());
+  }
+  activityHtml() {
+    const a = this.config?.activity;
+    if (!a?.logs?.length)
+      return "";
+    return renderHistoryButton(this.historyItems(), Date.now(), a.name ?? "Activity", a.path ? "path:" + a.path : "");
   }
   timer;
   async loadHistory() {
@@ -764,9 +779,13 @@ class HomeGlassCard extends HTMLElement {
   }
   renderHistory() {
     const c = this.config;
+    if (c.layout === "home") {
+      if (this._hass)
+        this.render(this._hass);
+      return;
+    }
     const now = Date.now();
-    const multi = !!c.logs?.length;
-    const items = pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), now);
+    const items = this.historyItems();
     this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "History") : renderHistoryButton(items, now, c.name ?? "History", c.path ? "path:" + c.path : "")}`;
   }
   setConfig(config) {
@@ -787,6 +806,9 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     this.last = [];
+    this.histState = [];
+    if (this.config.activity?.logs?.length && this.isConnected && this.timer == null)
+      this.timer = window.setInterval(() => this.renderHistory(), 60000);
     this.stopForecast();
   }
   set hass(hass) {
@@ -803,6 +825,13 @@ class HomeGlassCard extends HTMLElement {
     }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected)
       this.startForecast();
+    if (this.config.layout === "home" && this.config.activity?.logs?.length) {
+      const logs = this.logsOf().map((l) => hass.states[l.entity]);
+      if (logs.length !== this.histState.length || logs.some((x, i) => x !== this.histState[i])) {
+        this.histState = logs;
+        this.loadHistory();
+      }
+    }
     const dark = !!hass.themes?.darkMode;
     const now = [dark, ...watched(this.config).map((e) => hass.states[e])];
     if (now.length === this.last.length && now.every((s, i) => s === this.last[i]))
@@ -813,7 +842,7 @@ class HomeGlassCard extends HTMLElement {
   }
   connectedCallback() {
     this.syncTabs();
-    if (this.config?.layout === "history" && this.timer == null)
+    if ((this.config?.layout === "history" || this.config?.activity?.logs?.length) && this.timer == null)
       this.timer = window.setInterval(() => this.renderHistory(), 60000);
     window.addEventListener("location-changed", this.onLocation);
     window.addEventListener("popstate", this.onLocation);
@@ -850,10 +879,10 @@ class HomeGlassCard extends HTMLElement {
     const config = this.config;
     if (config.layout === "home") {
       if (!this.root.querySelector("#home")) {
-        this.root.innerHTML = `<style>${homeCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+        this.root.innerHTML = `<style>${homeCss}${historyCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
         this.wireSheet(this.root.querySelector("dialog.sheet"));
       }
-      this.root.querySelector("#home").innerHTML = renderHome(homeView(config, hass.states, this.today), config);
+      this.root.querySelector("#home").innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml());
       return;
     }
     const rooms = view(config, hass.states);
