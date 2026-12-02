@@ -5,26 +5,27 @@ Two layouts, one principle: **overview first, details on demand**, with the dark
 
 ## `layout: home` — the Home screen
 
-A Status panel in a fixed slot: **"All OK"** when nothing needs you, otherwise problems as an
-aligned table, one per line, grouped ▲ Warning / ● Caution / ◌ Offline:
+Dark cockpit: when nothing needs you, there is **no panel at all**; Home starts with the rooms. When something
+does (including a sensor or purifier gone offline), an **Air** panel appears at the top. Its head names the worst
+severity once, with glyph and word; problems follow as an aligned table, one per line, and a heading appears only
+where the severity changes:
 
 ```
-2 warnings, 3 cautions, 1 offline
+Air                                   Limits ›
 ▲ Warning
-  Bedroom        CO₂            2100 ppm
-  Andrew's Room  PM2.5          41 µg/m³
+  Bedroom        CO₂        2100 ppm
+  Andrew's Room  PM2.5      41 µg/m³
 ● Caution
-  Bedroom        Filter         6 % left
-  Andrew's Room  VOC            180
-  Living Room    Temp low       61 °F
-◌ Offline
-  Living Room    PM2.5          no data
+  Bedroom        Filter     6 % left
+  Andrew's Room  VOC        180
+  +2 more        on the Air screen
 ```
 
-With problems, the whole Status head is a button ("Limits ›"): it opens a **Limits crossed** sheet listing every
-problem (also those behind "+N more"), the limit crossed and who sets it, each source a full-width link to the
-standard, plus "Open the Air screen". Problem rows stay one tap to their room. Every row is at least 44 px tall
-(Apple HIG), so a long list may scroll. With nothing wrong, the head goes straight to `status_path`.
+Counts aren't shown; screen readers hear them ("Air: 2 warnings, 3 cautions. Show limits and sources").
+The whole head opens a **Limits crossed** sheet listing every problem (also those behind "+N more"), the limit
+crossed and who sets it, each source a full-width link to the standard, plus "Open the Air screen". Problem rows
+stay one tap to their room. Every row is at least 44 px tall (Apple HIG), so a long list may scroll. "CO₂" is drawn
+with the font's own "2" (HA's font has no subscript glyph) and spoken as "CO2".
 
 Then one line per room (temperature largest; tap opens the room), then tiles for Lights (how many
 on; tap for which), Sunset (runs a script) and Weather, full width: now plus today's high/low, then
@@ -34,7 +35,7 @@ labelled wind, humidity, pressure and UV index from the weather entity (any it d
 ```yaml
 type: custom:home-glass-card
 layout: home
-status_path: /air-quality          # "All OK" head, "+N more" and the sheet's last row open this
+status_path: /air-quality          # "+N more" and the sheet's last row open this
 max_problems: 5
 rooms:
   - name: Living Room

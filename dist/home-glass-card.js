@@ -224,7 +224,12 @@ var homeCss = `
 
   /* status panel: problems as an aligned table */
   .panel { padding-bottom: 4px; }
-  .pt { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(max-content, 1fr); column-gap: 16px; padding: 0 12px 4px; }
+  .pt { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(max-content, 1fr); column-gap: 16px;
+        margin: 0 12px; padding: 0 0 4px; border-top: 1px solid var(--divider-color); }
+  .pt.flat .pw { padding-left: 0; } /* one severity: no headings, so no indent under them */
+  .cg { display: inline-block; margin-right: .3em; font-size: 14px; }
+  .cg.warning { color: var(--error-color); } .cg.caution { color: var(--warning-color); } .cg.offline { color: var(--secondary-text-color); }
+  .sub2 { font-size: .72em; position: relative; top: .22em; line-height: 0; margin-left: .03em; }
   .sec { grid-column: 1 / -1; font-size: 14px; line-height: 24px; font-weight: 700; padding-top: 4px; border-top: 1px solid var(--divider-color); }
   .gl { display: inline-block; width: 1.2em; }
   .sec.warning .gl { color: var(--error-color); } .sec.caution .gl { color: var(--warning-color); } .sec.offline .gl { color: var(--secondary-text-color); }
@@ -254,7 +259,7 @@ var homeCss = `
   .wl { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
   .wv { font-size: 16px; line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .flag { font-weight: 700; text-decoration: underline 3px var(--warning-color); text-underline-offset: 4px; }
-  /* Status head with problems: the whole head opens the sheet; "Limits ›" says so */
+  /* Air head (only shown with problems): the whole head opens the sheet; "Limits ›" says so */
   .tx.grow { flex: 1; }
   .tn.eb { display: flex; justify-content: space-between; gap: 8px; }
   .hint { font-weight: 500; color: var(--secondary-text-color); }
@@ -290,6 +295,8 @@ var homeCss = `
   a.src:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 `;
 var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+var chem = (t) => esc(t).replace(/₂/g, `<span class="sub2">2</span>`);
+var spoken = (t) => t.replace(/₂/g, "2");
 var icon = (name, cls = "") => `<span class="ic ${cls}"><ha-icon icon="${name}"></ha-icon></span>`;
 var SECTION = {
   warning: { glyph: "▲", word: "Warning" },
@@ -298,15 +305,16 @@ var SECTION = {
 };
 function statusPanel(v, statusGo) {
   if (!v.problems.length)
-    return `<div class="panel full"><button class="ph" data-go="${statusGo}" aria-label="Status: all OK">${icon("mdi:check-circle-outline")}<span class="tx"><span class="tn">Status</span><span class="ts">All OK <span class="sub">air and purifiers</span></span></span></button></div>`;
-  const cls = v.worst === "offline" ? "" : v.worst;
-  const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(`Status: ${v.counts}. Show limits and sources`)}">${icon("mdi:alert", cls)}<span class="tx grow"><span class="tn eb"><span>Status</span><span class="hint">Limits ›</span></span><span class="ts"><span class="strong">${esc(v.counts)}</span></span></span></button>`;
+    return "";
+  const worst = v.shown[0].severity;
+  const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(`Air: ${v.counts}. Show limits and sources`)}">${icon("mdi:alert", worst === "offline" ? "" : worst)}<span class="tx grow"><span class="tn eb"><span>Air</span><span class="hint">Limits ›</span></span><span class="ts"><span class="strong"><span class="cg ${worst}" aria-hidden="true">${SECTION[worst].glyph}</span>${SECTION[worst].word}</span></span></span></button>`;
   let body = "";
   let lastSec;
   let lastWhere;
   for (const p of v.shown) {
     if (p.severity !== lastSec) {
-      body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</div>`;
+      if (lastSec !== undefined)
+        body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</div>`;
       lastSec = p.severity;
       lastWhere = undefined;
     }
@@ -315,11 +323,12 @@ function statusPanel(v, statusGo) {
   }
   if (v.more)
     body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${v.more} more</span><span class="pk">on the Air screen</span></button>`;
-  return `<div class="panel full">${head}<div class="pt">${body}</div></div>`;
+  const flat = new Set(v.shown.map((p) => p.severity)).size === 1 ? " flat" : "";
+  return `<div class="panel full">${head}<div class="pt${flat}">${body}</div></div>`;
 }
 function problemRow(p, sameWhere) {
-  const label = `${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`;
-  return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(label)}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${esc(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></button>`;
+  const label = spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`);
+  return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(label)}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${chem(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></button>`;
 }
 function renderSheet(v, statusGo = "") {
   let body = "";
@@ -332,7 +341,7 @@ function renderSheet(v, statusGo = "") {
     const l = p.limit;
     const tail = l.note ? `<span class="shn">, ${esc(l.note)}</span>` : "";
     const line = l.url && l.source ? `<a class="src" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><span class="shl">${esc(l.text)} · <span class="sn">${esc(l.source)}</span>${tail}</span><span class="ar" aria-hidden="true">↗</span><span class="vh"> (opens in a new window)</span></a>` : `<div class="shl nolink">${esc([l.text, l.source ?? "", l.note ?? ""].filter(Boolean).join(" · "))}</div>`;
-    body += `<div class="shi"><div class="shp"><b>${esc(p.where)}</b> · ${esc(p.what)} <span class="v">${esc(p.value)}${p.unit ? " " + esc(p.unit) : ""}</span></div>${line}</div>`;
+    body += `<div class="shi"><div class="shp"><b>${esc(p.where)}</b> · ${chem(p.what)} <span class="v">${esc(p.value)}${p.unit ? " " + esc(p.unit) : ""}</span></div>${line}</div>`;
   }
   return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">Limits crossed</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${body}${statusGo ? `<button class="sha" data-go="${statusGo}">Open the Air screen<span aria-hidden="true">›</span></button>` : ""}</div></div>`;
 }
@@ -419,7 +428,7 @@ var esc2 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var header = (h) => h.kind === "alert" ? `<span class="chip ${h.level}">${h.level === "warning" ? "Warning" : "Caution"}</span>` : h.kind === "offline" ? `<span class="chip offline">Sensor offline</span>` : `<span class="quiet">Air ${h.grade}</span>`;
 var well = (r) => {
   const lit = r.level === "caution" || r.level === "warning";
-  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${esc2(r.label)}</span><span class="vl"><span class="n">${esc2(r.value)}</span>${r.unit ? `<span class="u">${esc2(r.unit)}</span>` : ""}</span></div></div>`;
+  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc2(r.value)}</span>${r.unit ? `<span class="u">${esc2(r.unit)}</span>` : ""}</span></div></div>`;
 };
 var row = (cls, rs) => rs.length ? `<div class="row ${cls}" style="--n:${rs.length}">${rs.map(well).join("")}</div>` : "";
 
@@ -516,7 +525,7 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     const rooms = view(config, hass.states);
-    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc2(r.label)}"><div class="hd"><span class="nm">${esc2(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
+    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc2(spoken(r.label))}"><div class="hd"><span class="nm">${esc2(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
   }
   getCardSize() {
     return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;

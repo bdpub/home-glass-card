@@ -2,7 +2,7 @@
 // Dark-cockpit rule: normal is quiet; only abnormal readings light up (amber caution, red warning).
 // Layout and sizes from the C1 "raised panel" wireframe: 4/8/12/16/24 spacing, 4 px baseline,
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
-import { homeCss, renderHome, renderSheet } from "./home-layout";
+import { chem, homeCss, renderHome, renderSheet, spoken } from "./home-layout";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 
 interface Hass {
@@ -75,7 +75,7 @@ const header = (h: Header) =>
 
 const well = (r: Reading) => {
   const lit = r.level === "caution" || r.level === "warning";
-  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${esc(r.label)}</span><span class="vl"><span class="n">${esc(r.value)}</span>${
+  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc(r.value)}</span>${
     r.unit ? `<span class="u">${esc(r.unit)}</span>` : ""
   }</span></div></div>`;
 };
@@ -189,7 +189,7 @@ class HomeGlassCard extends HTMLElement {
     this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms
       .map(
         (r) =>
-          `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc(r.label)}"><div class="hd"><span class="nm">${esc(r.name)}</span>${header(
+          `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc(spoken(r.label))}"><div class="hd"><span class="nm">${esc(r.name)}</span>${header(
             r.header,
           )}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`,
       )

@@ -1,6 +1,6 @@
 // Home layout ("overview first, details on demand"), from the layout-B prototype:
-// a Status panel in a fixed top slot ("All OK" when quiet; otherwise problems as an aligned
-// where · what · value table grouped Warning / Caution / Offline), then one line per room
+// an "Air" panel only when something needs attention (dark cockpit: nothing when all is OK), showing the worst
+// severity and problems as an aligned where · what · value table, then one line per room
 // (temperature largest), then quiet tiles two-up: Lights, Sunset; Weather full width with wind, humidity,
 // pressure and UV.
 // Tiles follow HA's Filter-tile pattern: grey icon when OK, coloured icon + word when not.
@@ -32,7 +32,12 @@ export const homeCss = `
 
   /* status panel: problems as an aligned table */
   .panel { padding-bottom: 4px; }
-  .pt { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(max-content, 1fr); column-gap: 16px; padding: 0 12px 4px; }
+  .pt { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(max-content, 1fr); column-gap: 16px;
+        margin: 0 12px; padding: 0 0 4px; border-top: 1px solid var(--divider-color); }
+  .pt.flat .pw { padding-left: 0; } /* one severity: no headings, so no indent under them */
+  .cg { display: inline-block; margin-right: .3em; font-size: 14px; }
+  .cg.warning { color: var(--error-color); } .cg.caution { color: var(--warning-color); } .cg.offline { color: var(--secondary-text-color); }
+  .sub2 { font-size: .72em; position: relative; top: .22em; line-height: 0; margin-left: .03em; }
   .sec { grid-column: 1 / -1; font-size: 14px; line-height: 24px; font-weight: 700; padding-top: 4px; border-top: 1px solid var(--divider-color); }
   .gl { display: inline-block; width: 1.2em; }
   .sec.warning .gl { color: var(--error-color); } .sec.caution .gl { color: var(--warning-color); } .sec.offline .gl { color: var(--secondary-text-color); }
@@ -62,7 +67,7 @@ export const homeCss = `
   .wl { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
   .wv { font-size: 16px; line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .flag { font-weight: 700; text-decoration: underline 3px var(--warning-color); text-underline-offset: 4px; }
-  /* Status head with problems: the whole head opens the sheet; "Limits ›" says so */
+  /* Air head (only shown with problems): the whole head opens the sheet; "Limits ›" says so */
   .tx.grow { flex: 1; }
   .tn.eb { display: flex; justify-content: space-between; gap: 8px; }
   .hint { font-weight: 500; color: var(--secondary-text-color); }
@@ -99,6 +104,10 @@ export const homeCss = `
 `;
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** "CO₂" with the subscript drawn from the font's own "2": HA's font lacks U+2082, so iOS borrows a misaligned glyph. */
+export const chem = (t: string) => esc(t).replace(/₂/g, `<span class="sub2">2</span>`);
+/** Screen readers get a predictable "CO2". */
+export const spoken = (t: string) => t.replace(/₂/g, "2");
 const icon = (name: string, cls = "") => `<span class="ic ${cls}"><ha-icon icon="${name}"></ha-icon></span>`;
 
 const SECTION: Record<Severity, { glyph: string; word: string }> = {
@@ -108,22 +117,27 @@ const SECTION: Record<Severity, { glyph: string; word: string }> = {
 };
 
 function statusPanel(v: HomeView, statusGo: string): string {
-  if (!v.problems.length)
-    return `<div class="panel full"><button class="ph" data-go="${statusGo}" aria-label="Status: all OK">${icon("mdi:check-circle-outline")}<span class="tx"><span class="tn">Status</span><span class="ts">All OK <span class="sub">air and purifiers</span></span></span></button></div>`;
+  // dark cockpit: nothing wrong, no panel. It appears only when something needs attention (offline counts too).
+  if (!v.problems.length) return "";
 
-  // with problems, the whole head (a big target) opens the "Limits crossed" sheet; rows still open their room
-  const cls = v.worst === "offline" ? "" : v.worst;
-  const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(`Status: ${v.counts}. Show limits and sources`)}">${icon(
+  // head: name "Air", then the worst severity as glyph + word (counts live only in the spoken label);
+  // the whole head opens the "Limits crossed" sheet; rows still open their room
+  const worst = v.shown[0].severity;
+  const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(`Air: ${v.counts}. Show limits and sources`)}">${icon(
     "mdi:alert",
-    cls,
-  )}<span class="tx grow"><span class="tn eb"><span>Status</span><span class="hint">Limits ›</span></span><span class="ts"><span class="strong">${esc(v.counts)}</span></span></span></button>`;
+    worst === "offline" ? "" : worst,
+  )}<span class="tx grow"><span class="tn eb"><span>Air</span><span class="hint">Limits ›</span></span><span class="ts"><span class="strong"><span class="cg ${worst}" aria-hidden="true">${
+    SECTION[worst].glyph
+  }</span>${SECTION[worst].word}</span></span></span></button>`;
 
+  // the head's word labels the first group; a heading appears only where the severity changes
   let body = "";
   let lastSec: Severity | undefined;
   let lastWhere: string | undefined;
   for (const p of v.shown) {
     if (p.severity !== lastSec) {
-      body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</div>`;
+      if (lastSec !== undefined)
+        body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</div>`;
       lastSec = p.severity;
       lastWhere = undefined;
     }
@@ -131,14 +145,13 @@ function statusPanel(v: HomeView, statusGo: string): string {
     lastWhere = p.where;
   }
   if (v.more) body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${v.more} more</span><span class="pk">on the Air screen</span></button>`;
-  return `<div class="panel full">${head}<div class="pt">${body}</div></div>`;
+  const flat = new Set(v.shown.map((p) => p.severity)).size === 1 ? " flat" : "";
+  return `<div class="panel full">${head}<div class="pt${flat}">${body}</div></div>`;
 }
 
 function problemRow(p: Problem, sameWhere: boolean): string {
-  const label = `${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`;
-  return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(label)}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${esc(
-    p.what,
-  )}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></button>`;
+  const label = spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`);
+  return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(label)}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${chem(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></button>`;
 }
 
 /** The "Limits crossed" sheet — every problem (not only the shown ones), its limit, and a full-width link to the standard. */
@@ -156,7 +169,7 @@ export function renderSheet(v: HomeView, statusGo = ""): string {
       l.url && l.source
         ? `<a class="src" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><span class="shl">${esc(l.text)} · <span class="sn">${esc(l.source)}</span>${tail}</span><span class="ar" aria-hidden="true">↗</span><span class="vh"> (opens in a new window)</span></a>`
         : `<div class="shl nolink">${esc([l.text, l.source ?? "", l.note ?? ""].filter(Boolean).join(" · "))}</div>`;
-    body += `<div class="shi"><div class="shp"><b>${esc(p.where)}</b> · ${esc(p.what)} <span class="v">${esc(p.value)}${p.unit ? " " + esc(p.unit) : ""}</span></div>${line}</div>`;
+    body += `<div class="shi"><div class="shp"><b>${esc(p.where)}</b> · ${chem(p.what)} <span class="v">${esc(p.value)}${p.unit ? " " + esc(p.unit) : ""}</span></div>${line}</div>`;
   }
   return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">Limits crossed</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${body}${statusGo ? `<button class="sha" data-go="${statusGo}">Open the Air screen<span aria-hidden="true">›</span></button>` : ""}</div></div>`;
 }

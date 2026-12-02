@@ -208,26 +208,45 @@ describe("limits in the sheet", () => {
 
 import { renderHome, renderSheet } from "./home-layout";
 
-describe("status head and limits sheet", () => {
+describe("Air panel and limits sheet", () => {
   const bad = { ...hs, "sensor.co2b": st("2100", "ppm"), "sensor.voc": st("458"), "fan.lr": st("unavailable") };
-  test("with problems the head opens the sheet; rows still open their room; no ⓘ left", () => {
+  const cautions = { ...hs, "sensor.co2": st("1033", "ppm"), "sensor.voc": st("486") }; // the owner's screenshot
+  test("all OK: no panel at all (dark cockpit)", () => {
+    const html = renderHome(homeView(validate(home), hs), validate(home));
+    expect(html).not.toContain('class="panel');
+    expect(html).not.toContain("All OK");
+    expect(html).not.toContain("sheet:limits");
+  });
+  test("one severity: head names it once, no section heading, no counts on screen", () => {
+    const html = renderHome(homeView(validate(home), cautions), validate(home));
+    expect(html).toContain("<span>Air</span>");
+    expect(html).toContain('aria-label="Air: 2 cautions. Show limits and sources"');
+    expect(html).toContain('<span class="cg caution" aria-hidden="true">●</span>Caution');
+    expect(html).not.toContain('class="sec');
+    expect(html).not.toContain(">2 cautions<");
+    expect(html).toContain('class="pt flat"');
+  });
+  test("mixed: head names the worst; a heading only where severity changes; rows still open their room", () => {
     const html = renderHome(homeView(validate(home), bad), validate(home));
     expect(html).toContain('data-go="sheet:limits" aria-haspopup="dialog"');
-    expect(html).toContain("Limits ›");
+    expect(html).toContain('<span class="cg warning" aria-hidden="true">▲</span>Warning');
+    expect(html).not.toContain('class="sec warning"');
+    expect(html.match(/class="sec caution"/g)?.length).toBe(1);
+    expect(html).not.toContain(" flat");
     expect(html).toContain('data-go="path:/br"');
-    expect(html).not.toContain('class="info"');
-    expect(html).not.toContain("toggle:");
+    for (const m of html.matchAll(/class="pr" data-go="[^"]*" aria-label="([^"]*)"/g)) expect(m[1]).toMatch(/^(Warning|Caution|Offline): /);
   });
-  test("all OK: the head still goes to the Air screen", () => {
-    const html = renderHome(homeView(validate(home), hs), validate(home));
-    expect(html).toContain('data-go="path:/air-quality" aria-label="Status: all OK"');
-    expect(html).not.toContain("sheet:limits");
+  test("CO₂ is drawn with the font's own 2 and spoken as CO2", () => {
+    const html = renderHome(homeView(validate(home), bad), validate(home));
+    expect(html).toContain('CO<span class="sub2">2</span>');
+    expect(html).toContain("Bedroom, CO2 2100 ppm");
+    expect(html.replace(/aria-label="[^"]*"/g, "")).not.toContain("₂");
   });
   test("the sheet lists every problem, even behind +N more; links open safely; offline has no link", () => {
     const v = homeView(validate({ ...home, max_problems: 1 }), bad);
     expect(v.more).toBeGreaterThan(0);
     const sheet = renderSheet(v, "path:/air-quality");
-    for (const p of v.problems) expect(sheet).toContain(p.what);
+    for (const p of v.problems) expect(sheet).toContain(p.what.replace("₂", '<span class="sub2">2</span>'));
     const links = sheet.match(/<a [^>]*>/g) ?? [];
     expect(links.length).toBe(2); // CO₂ (UBA) and VOC (Sensirion); the offline purifier has none
     for (const a of links) expect(a).toContain('target="_blank" rel="noopener noreferrer"');
