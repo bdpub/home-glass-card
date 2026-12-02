@@ -63,6 +63,33 @@ actions:                           # more one-tap tiles that run a script
     icon: mdi:sun-clock-outline
 ```
 
+## `layout: nav` — the app's bottom tab bar
+
+A floating, labelled tab bar (iOS-style: icon above a one-word label; the current tab gets a filled icon, bold
+label and a pill, plus `aria-current`, never colour alone). Put it in each view's sticky footer (sections views,
+HA 2026.3+). Tabs are real links; tapping the current tab scrolls to the top. While the bar is on screen it hides
+HA's view tabs in the top row (☰ and ⋮ stay; nothing changes in edit mode); set `hide_tabs: false` where the
+dashboard's own tabs should stay.
+
+```yaml
+views:
+  - path: home
+    footer:
+      card:
+        type: custom:home-glass-card
+        layout: nav
+        label: My Home
+        tabs:
+          - {name: Home, icon: mdi:home-outline, active_icon: mdi:home, path: /my-home/home,
+             match: [/my-home/living-room, /my-home/bedroom]}   # rooms count as Home
+          - {name: Lights, icon: mdi:lightbulb-group-outline, active_icon: mdi:lightbulb-group, path: /my-home/lights}
+          - {name: Air, icon: mdi:air-filter, path: /air-quality}
+```
+
+The current tab is the longest match of `path` or `match` against the address. Three tabs or fewer make a compact,
+centred bar. Hiding HA's tabs relies on HA's internal markup; if a future HA release changes it, the tabs simply
+show again.
+
 ## `layout: rooms` (default) — room detail
 
 Each room as a raised console module. Readings sit in recessed wells: the two that call for action

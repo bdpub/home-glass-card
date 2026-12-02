@@ -3,6 +3,7 @@
 // Layout and sizes from the C1 "raised panel" wireframe: 4/8/12/16/24 spacing, 4 px baseline,
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
 import { chem, homeCss, renderHome, renderSheet, spoken } from "./home-layout";
+import { hideTabs, navCss, releaseTabs, renderNav } from "./nav";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 
 interface Hass {
@@ -92,12 +93,17 @@ class HomeGlassCard extends HTMLElement {
 
   constructor() {
     super();
-    // one click handler for every target: data-go = "path:/x" | "more-info:entity" | "run:script.x" | "sheet:limits" | "close:sheet"
+    // one click handler for every target: data-go = "path:/x" | "more-info:entity" | "run:script.x" | "sheet:limits" | "close:sheet" (nav tabs use path:)
     this.root.addEventListener("click", (e) => {
       const go = (e.target as HTMLElement).closest<HTMLElement>("[data-go]")?.dataset.go;
       if (!go) return;
       const [kind, arg] = [go.slice(0, go.indexOf(":")), go.slice(go.indexOf(":") + 1)];
       if (kind === "path") {
+        e.preventDefault(); // the tab bar uses real links (<a href>); navigate in-app instead of reloading
+        if (this.config?.layout === "nav" && location.pathname === arg) {
+          window.scrollTo({ top: 0, behavior: "smooth" }); // iOS convention: tapping the current tab returns to its top
+          return;
+        }
         this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
         history.pushState(null, "", arg);
         window.dispatchEvent(new CustomEvent("location-changed"));
@@ -126,15 +132,37 @@ class HomeGlassCard extends HTMLElement {
     d.addEventListener("close", () => this.root.querySelector<HTMLElement>('[data-go="sheet:limits"]')?.focus());
   }
 
+  // ---- layout: nav (bottom tab bar) ----
+  private hiding = false; // is this card currently hiding HA's view tabs?
+  private onLocation = () => {
+    if (this.config?.layout === "nav") this.renderNavBar();
+  };
+  private renderNavBar() {
+    const c = this.config!;
+    this.root.innerHTML = `<style>${navCss}</style>${renderNav(c.tabs!, location.pathname, c.label)}`;
+  }
+  /** Hide HA's view tabs while a nav card is on screen (counted across cards, so view changes don't flicker). */
+  private syncTabs() {
+    const want = this.isConnected && this.config?.layout === "nav" && this.config.hide_tabs !== false;
+    if (want && !this.hiding) hideTabs(this);
+    if (!want && this.hiding) releaseTabs(this);
+    this.hiding = !!want;
+  }
+
   setConfig(config: unknown) {
     this.config = validate(config);
+    this.syncTabs();
+    if (this.config.layout === "nav") {
+      this.renderNavBar();
+      return;
+    }
     this.last = [];
     this.stopForecast();
   }
 
   set hass(hass: Hass) {
     this._hass = hass;
-    if (!this.config) return;
+    if (!this.config || this.config.layout === "nav") return;
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected) this.startForecast();
     const dark = !!hass.themes?.darkMode;
     // redraw only when one of our own entities (or the theme mode) changed
@@ -146,10 +174,17 @@ class HomeGlassCard extends HTMLElement {
   }
 
   connectedCallback() {
+    this.syncTabs();
+    window.addEventListener("location-changed", this.onLocation);
+    window.addEventListener("popstate", this.onLocation);
+    this.onLocation();
     if (this._hass && this.config?.layout === "home" && this.config.weather && !this.unsubscribe) this.startForecast();
   }
 
   disconnectedCallback() {
+    this.syncTabs();
+    window.removeEventListener("location-changed", this.onLocation);
+    window.removeEventListener("popstate", this.onLocation);
     this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
     this.stopForecast();
   }
@@ -197,6 +232,7 @@ class HomeGlassCard extends HTMLElement {
   }
 
   getCardSize() {
+    if (this.config?.layout === "nav") return 1;
     return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;
   }
 

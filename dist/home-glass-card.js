@@ -11,6 +11,11 @@ var PRIMARY = ["co2", "pm25"];
 var SECONDARY = ["temperature", "humidity", "voc"];
 function validate(config) {
   const c = config;
+  if (c?.layout === "nav") {
+    if (!Array.isArray(c.tabs) || !c.tabs.length || c.tabs.some((t) => !t || typeof t.name !== "string" || typeof t.path !== "string" || typeof t.icon !== "string"))
+      throw new Error("home-glass-card: layout nav needs `tabs`, each with name, icon and path");
+    return c;
+  }
   if (!c || !Array.isArray(c.rooms) || c.rooms.length === 0)
     throw new Error("home-glass-card: add at least one entry under `rooms`");
   for (const r of c.rooms)
@@ -377,6 +382,81 @@ function renderHome(v, config) {
   return `<div class="home">${statusPanel(v, statusGo)}${roomsBlock(v)}${tiles}</div>`;
 }
 
+// src/nav.ts
+var navCss = `
+  :host { display: block; }
+  .bar { display: flex; gap: 8px; align-items: stretch; }
+  .bar .tabbar { flex: 1; min-width: 0; }
+  .tabbar { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 2px; padding: 4px; border-radius: 24px;
+            background: color-mix(in srgb, var(--card-background-color, #fff) 86%, transparent);
+            -webkit-backdrop-filter: blur(20px) saturate(1.4); backdrop-filter: blur(20px) saturate(1.4);
+            border: 1px solid var(--divider-color); box-shadow: var(--ha-box-shadow-l, 0 4px 14px rgba(0,0,0,.16)); }
+  .bar.compact { justify-content: center; }
+  .bar.compact .tabbar { flex: 0 1 auto; grid-template-columns: repeat(var(--n), 88px); }
+  .tab ha-icon { display: block; }
+  .tab { display: grid; justify-items: center; align-content: center; gap: 2px; min-height: 48px; padding: 3px 2px; border-radius: 20px;
+         color: var(--secondary-text-color); text-decoration: none; --mdc-icon-size: 24px; -webkit-tap-highlight-color: transparent; min-width: 0; }
+  .tl { font-size: 11px; line-height: 13px; font-weight: 500; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .tab[aria-current="page"] { color: var(--primary-text-color); background: rgba(var(--rgb-primary-text-color, 95,99,104), .12); }
+  .tab[aria-current="page"] .tl { font-weight: 700; }
+  .tab:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  @media (prefers-contrast: more) { .tabbar { background: var(--card-background-color); } .tab[aria-current="page"] { outline: 2px solid currentColor; outline-offset: -2px; } }
+`;
+var esc2 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+function activeTab(tabs, pathname) {
+  let best = -1;
+  let len = -1;
+  tabs.forEach((t, i) => {
+    for (const p of [t.path, ...t.match ?? []]) {
+      const hit = pathname === p || pathname.startsWith(p.endsWith("/") ? p : p + "/");
+      if (hit && p.length > len) {
+        best = i;
+        len = p.length;
+      }
+    }
+  });
+  return best;
+}
+function renderNav(tabs, pathname, label = "Sections") {
+  const cur = activeTab(tabs, pathname);
+  return `<div class="bar${tabs.length <= 3 ? " compact" : ""}"><nav class="tabbar" aria-label="${esc2(label)}" style="--n:${tabs.length}">${tabs.map((t, i) => {
+    const on = i === cur;
+    return `<a class="tab" href="${esc2(t.path)}" data-go="path:${esc2(t.path)}"${on ? ' aria-current="page"' : ""}><ha-icon icon="${esc2(on ? t.active_icon ?? t.icon : t.icon)}" aria-hidden="true"></ha-icon><span class="tl">${esc2(t.name)}</span></a>`;
+  }).join("")}</nav></div>`;
+}
+var HIDE_TABS_CSS = `div:not(.edit-mode) > .header .toolbar > ha-tab-group { visibility: hidden; }`;
+function findHuiRoot(el) {
+  let n = el;
+  while (n) {
+    const r = n.getRootNode();
+    if (!(r instanceof ShadowRoot))
+      return;
+    if (r.host.localName === "hui-root")
+      return r.host;
+    n = r.host;
+  }
+  return;
+}
+var users = 0;
+function hideTabs(el) {
+  users++;
+  const sr = findHuiRoot(el)?.shadowRoot;
+  if (sr && !sr.getElementById("hgc-hide-tabs")) {
+    const st = document.createElement("style");
+    st.id = "hgc-hide-tabs";
+    st.textContent = HIDE_TABS_CSS;
+    sr.appendChild(st);
+  }
+}
+function releaseTabs(el) {
+  users = Math.max(0, users - 1);
+  const sr = findHuiRoot(el)?.shadowRoot;
+  requestAnimationFrame(() => {
+    if (!users)
+      sr?.getElementById("hgc-hide-tabs")?.remove();
+  });
+}
+
 // src/home-glass-card.ts
 var css = `
   :host {
@@ -427,11 +507,11 @@ var css = `
     .room, .w { box-shadow: none; border: 1px solid currentColor; }
   }
 `;
-var esc2 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+var esc3 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var header = (h) => h.kind === "alert" ? `<span class="chip ${h.level}">${h.level === "warning" ? "Warning" : "Caution"}</span>` : h.kind === "offline" ? `<span class="chip offline">Sensor offline</span>` : `<span class="quiet">Air ${h.grade}</span>`;
 var well = (r) => {
   const lit = r.level === "caution" || r.level === "warning";
-  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc2(r.value)}</span>${r.unit ? `<span class="u">${esc2(r.unit)}</span>` : ""}</span></div></div>`;
+  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc3(r.value)}</span>${r.unit ? `<span class="u">${esc3(r.unit)}</span>` : ""}</span></div></div>`;
 };
 var row = (cls, rs) => rs.length ? `<div class="row ${cls}" style="--n:${rs.length}">${rs.map(well).join("")}</div>` : "";
 
@@ -450,6 +530,11 @@ class HomeGlassCard extends HTMLElement {
         return;
       const [kind, arg] = [go.slice(0, go.indexOf(":")), go.slice(go.indexOf(":") + 1)];
       if (kind === "path") {
+        e.preventDefault();
+        if (this.config?.layout === "nav" && location.pathname === arg) {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
         this.root.querySelector("dialog.sheet")?.close();
         history.pushState(null, "", arg);
         window.dispatchEvent(new CustomEvent("location-changed"));
@@ -476,14 +561,36 @@ class HomeGlassCard extends HTMLElement {
     });
     d.addEventListener("close", () => this.root.querySelector('[data-go="sheet:limits"]')?.focus());
   }
+  hiding = false;
+  onLocation = () => {
+    if (this.config?.layout === "nav")
+      this.renderNavBar();
+  };
+  renderNavBar() {
+    const c = this.config;
+    this.root.innerHTML = `<style>${navCss}</style>${renderNav(c.tabs, location.pathname, c.label)}`;
+  }
+  syncTabs() {
+    const want = this.isConnected && this.config?.layout === "nav" && this.config.hide_tabs !== false;
+    if (want && !this.hiding)
+      hideTabs(this);
+    if (!want && this.hiding)
+      releaseTabs(this);
+    this.hiding = !!want;
+  }
   setConfig(config) {
     this.config = validate(config);
+    this.syncTabs();
+    if (this.config.layout === "nav") {
+      this.renderNavBar();
+      return;
+    }
     this.last = [];
     this.stopForecast();
   }
   set hass(hass) {
     this._hass = hass;
-    if (!this.config)
+    if (!this.config || this.config.layout === "nav")
       return;
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected)
       this.startForecast();
@@ -496,10 +603,17 @@ class HomeGlassCard extends HTMLElement {
     this.render(hass);
   }
   connectedCallback() {
+    this.syncTabs();
+    window.addEventListener("location-changed", this.onLocation);
+    window.addEventListener("popstate", this.onLocation);
+    this.onLocation();
     if (this._hass && this.config?.layout === "home" && this.config.weather && !this.unsubscribe)
       this.startForecast();
   }
   disconnectedCallback() {
+    this.syncTabs();
+    window.removeEventListener("location-changed", this.onLocation);
+    window.removeEventListener("popstate", this.onLocation);
     this.root.querySelector("dialog.sheet")?.close();
     this.stopForecast();
   }
@@ -528,9 +642,11 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     const rooms = view(config, hass.states);
-    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc2(spoken(r.label))}"><div class="hd"><span class="nm">${esc2(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
+    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc3(spoken(r.label))}"><div class="hd"><span class="nm">${esc3(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
   }
   getCardSize() {
+    if (this.config?.layout === "nav")
+      return 1;
     return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;
   }
   getGridOptions() {

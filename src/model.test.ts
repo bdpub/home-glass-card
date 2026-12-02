@@ -264,3 +264,42 @@ describe("Air panel and limits sheet", () => {
     expect(renderSheet(v, "")).not.toContain("Open the Air screen");
   });
 });
+
+import { HIDE_TABS_CSS, activeTab, renderNav } from "./nav";
+
+describe("bottom tab bar (layout: nav)", () => {
+  const tabs = [
+    { name: "Home", icon: "mdi:home-outline", active_icon: "mdi:home", path: "/my-home/home", match: ["/my-home/living-room", "/my-home/bedroom", "/my-home/andrews-room"] },
+    { name: "Lights", icon: "mdi:lightbulb-group-outline", active_icon: "mdi:lightbulb-group", path: "/my-home/lights" },
+    { name: "Air", icon: "mdi:air-filter", path: "/air-quality" },
+  ];
+  test("current tab: exact path, a room under Home, a sub-view under Air, none", () => {
+    expect(activeTab(tabs, "/my-home/home")).toBe(0);
+    expect(activeTab(tabs, "/my-home/bedroom")).toBe(0);
+    expect(activeTab(tabs, "/my-home/lights")).toBe(1);
+    expect(activeTab(tabs, "/air-quality/compare")).toBe(2);
+    expect(activeTab(tabs, "/air-quality-x")).toBe(-1);
+    expect(activeTab(tabs, "/config")).toBe(-1);
+  });
+  test("one current tab, marked by aria-current and the filled icon; labels visible; compact with 3 tabs", () => {
+    const html = renderNav(tabs, "/my-home/living-room", "My Home");
+    expect(html.match(/aria-current="page"/g)?.length).toBe(1);
+    expect(html).toContain('aria-current="page"><ha-icon icon="mdi:home"');
+    for (const t of tabs) expect(html).toContain(`<span class="tl">${t.name}</span>`);
+    expect(html).toContain('class="bar compact"');
+    expect(html).toContain('aria-label="My Home"');
+    expect(renderNav([...tabs, tabs[0], tabs[1]], "/my-home/home")).not.toContain("compact");
+  });
+  test("tabs are real links that navigate in-app", () => {
+    expect(renderNav(tabs, "/my-home/home")).toContain('<a class="tab" href="/my-home/lights" data-go="path:/my-home/lights"');
+  });
+  test("only HA's view tabs are hidden, never in edit mode", () => {
+    expect(HIDE_TABS_CSS).toContain("div:not(.edit-mode)");
+    expect(HIDE_TABS_CSS).toContain(".toolbar > ha-tab-group");
+  });
+  test("validate: nav needs tabs with name, icon and path (no rooms needed)", () => {
+    expect(validate({ layout: "nav", tabs }).layout).toBe("nav");
+    expect(() => validate({ layout: "nav" })).toThrow();
+    expect(() => validate({ layout: "nav", tabs: [{ name: "x", path: "/x" }] })).toThrow();
+  });
+});

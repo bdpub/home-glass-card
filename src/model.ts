@@ -13,7 +13,11 @@ export interface RoomConfig {
 }
 
 export interface CardConfig {
-  layout?: "rooms" | "home";
+  layout?: "rooms" | "home" | "nav";
+  // nav layout only: the app's bottom tab bar (put it in each view's `footer.card`)
+  tabs?: import("./nav").NavTab[];
+  label?: string; // accessible name of the tab bar
+  hide_tabs?: boolean; // hide HA's view tabs in the top row while the bar is on screen (default true); ☰ and ⋮ stay
   rooms: RoomConfig[];
   // home layout only
   status_path?: string; // where the Status head and "+N more" go (e.g. /air-quality)
@@ -101,6 +105,11 @@ export interface RoomView {
 
 export function validate(config: unknown): CardConfig {
   const c = config as Partial<CardConfig> | undefined;
+  if (c?.layout === "nav") {
+    if (!Array.isArray(c.tabs) || !c.tabs.length || c.tabs.some((t) => !t || typeof t.name !== "string" || typeof t.path !== "string" || typeof t.icon !== "string"))
+      throw new Error("home-glass-card: layout nav needs `tabs`, each with name, icon and path");
+    return c as CardConfig;
+  }
   if (!c || !Array.isArray(c.rooms) || c.rooms.length === 0) throw new Error("home-glass-card: add at least one entry under `rooms`");
   for (const r of c.rooms) if (!r || typeof r.name !== "string") throw new Error("home-glass-card: every room needs a `name`");
   return c as CardConfig;
