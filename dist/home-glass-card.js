@@ -224,23 +224,19 @@ var homeCss = `
 
   /* status panel: problems as an aligned table */
   .panel { padding-bottom: 4px; }
-  .pt { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); column-gap: 16px; padding: 0 12px 4px; }
+  .pt { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(max-content, 1fr); column-gap: 16px; padding: 0 12px 4px; }
   .sec { grid-column: 1 / -1; font-size: 14px; line-height: 24px; font-weight: 700; padding-top: 4px; border-top: 1px solid var(--divider-color); }
   .gl { display: inline-block; width: 1.2em; }
   .sec.warning .gl { color: var(--error-color); } .sec.caution .gl { color: var(--warning-color); } .sec.offline .gl { color: var(--secondary-text-color); }
-  .pr { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline; min-height: 32px; }
+  /* every row is a 44 px target (Apple HIG); the "what" column wraps before the value can overflow */
+  .pr { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline; align-content: center; min-height: 44px; }
   .pw, .pk, .pv { font-size: 15px; line-height: 24px; white-space: nowrap; }
+  .pk { white-space: normal; overflow-wrap: anywhere; }
   .pw { font-weight: 600; padding-left: 1.25em; overflow: hidden; text-overflow: ellipsis; }
   .pv { font-weight: 700; font-variant-numeric: tabular-nums; }
   .pv small { font-size: 14px; margin-left: 3px; font-weight: 400; }
-  .more .pk { color: var(--secondary-text-color); }
-  /* ⓘ on a section heading: shows each problem's limit and source underneath it */
-  .info { display: inline-grid; place-items: center; width: 32px; height: 32px; margin: -4px 0 -4px 4px; vertical-align: middle;
-          border-radius: 50%; color: var(--secondary-text-color); --mdc-icon-size: 20px; }
-  .info[aria-expanded="true"] { color: var(--primary-color); }
-  .lim a { color: var(--primary-color); text-decoration: underline; text-underline-offset: 2px; padding: 2px 0; }
-  .lim { grid-column: 1 / -1; padding-left: 1.25em; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); margin: -4px 0 4px; }
-
+  /* "+N more · on the Air screen" spans the value column too, so it never widens the label column */
+  .more .pk { grid-column: 2 / -1; color: var(--secondary-text-color); }
   /* rooms: one line per room, temperature largest */
   .rooms { padding: 4px 12px; display: grid; }
   .rc { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 12px; min-height: 44px; padding: 6px 0; }
@@ -258,6 +254,40 @@ var homeCss = `
   .wl { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
   .wv { font-size: 16px; line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .flag { font-weight: 700; text-decoration: underline 3px var(--warning-color); text-underline-offset: 4px; }
+  /* Status head with problems: the whole head opens the sheet; "Limits ›" says so */
+  .tx.grow { flex: 1; }
+  .tn.eb { display: flex; justify-content: space-between; gap: 8px; }
+  .hint { font-weight: 500; color: var(--secondary-text-color); }
+  .sha { display: flex; justify-content: space-between; align-items: center; min-height: 48px; margin-top: 8px; padding: 0 16px; border-radius: 12px;
+         background: rgba(var(--rgb-primary-text-color, 95,99,104), .08); font-size: 15px; font-weight: 600; }
+  /* "Limits crossed" bottom sheet (native <dialog>, outside the re-rendered part) */
+  dialog.sheet { box-sizing: border-box; width: 100%; max-width: 480px; max-height: 85vh; margin: auto auto 0; padding: 0; border: 0;
+                 border-radius: 16px 16px 0 0; background: var(--card-background-color); color: var(--primary-text-color);
+                 font-family: inherit; overflow: hidden; }
+  dialog.sheet::backdrop { background: rgba(0,0,0,.45); }
+  .sh { display: flex; flex-direction: column; max-height: 85vh; }
+  .shh { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--divider-color); }
+  .shh h2:focus { outline: none; }
+  .shh h2 { flex: 1; margin: 0; font-size: 17px; line-height: 24px; font-weight: 700; }
+  .shx { width: auto; min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 15px; font-weight: 600; }
+  .shb { overflow-y: auto; padding: 0 16px max(16px, env(safe-area-inset-bottom)); }
+  .shs { font-size: 14px; line-height: 20px; font-weight: 700; margin: 0; padding: 12px 0 0; }
+  .shs.warning .gl { color: var(--error-color); } .shs.caution .gl { color: var(--warning-color); } .shs.offline .gl { color: var(--secondary-text-color); }
+  .shi { padding: 8px 0 0 1.25em; border-bottom: 1px solid var(--divider-color); }
+  .shi:last-child { border-bottom: 0; }
+  .shl.nolink { padding: 2px 0 12px; }
+  .shn { color: var(--secondary-text-color); }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .shs + .shi { border-top: 0; }
+  .shp { font-size: 15px; line-height: 24px; }
+  .shp b { font-weight: 600; } .shp .v { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .shl { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  a.src { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 -8px; padding: 0 8px; border-radius: 8px;
+          color: var(--primary-text-color); text-decoration: none; font-size: 14px; line-height: 20px; }
+  a.src .shl { color: var(--secondary-text-color); }
+  a.src .sn { color: var(--primary-color); text-decoration: underline; text-underline-offset: 2px; font-weight: 600; }
+  a.src .ar { margin-left: auto; color: var(--secondary-text-color); font-size: 16px; }
+  a.src:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 `;
 var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var icon = (name, cls = "") => `<span class="ic ${cls}"><ha-icon icon="${name}"></ha-icon></span>`;
@@ -266,37 +296,45 @@ var SECTION = {
   caution: { glyph: "●", word: "Caution" },
   offline: { glyph: "◌", word: "Offline" }
 };
-function statusPanel(v, statusGo, limits) {
-  const head = (inner, cls, label) => `<button class="ph" data-go="${statusGo}" aria-label="${esc(label)}">${icon(v.problems.length ? "mdi:alert" : "mdi:check-circle-outline", cls)}<span class="tx"><span class="tn">Status</span><span class="ts">${inner}</span></span></button>`;
+function statusPanel(v, statusGo) {
   if (!v.problems.length)
-    return `<div class="panel full">${head(`All OK <span class="sub">air and purifiers</span>`, "", "Status: all OK")}</div>`;
+    return `<div class="panel full"><button class="ph" data-go="${statusGo}" aria-label="Status: all OK">${icon("mdi:check-circle-outline")}<span class="tx"><span class="tn">Status</span><span class="ts">All OK <span class="sub">air and purifiers</span></span></span></button></div>`;
   const cls = v.worst === "offline" ? "" : v.worst;
+  const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(`Status: ${v.counts}. Show limits and sources`)}">${icon("mdi:alert", cls)}<span class="tx grow"><span class="tn eb"><span>Status</span><span class="hint">Limits ›</span></span><span class="ts"><span class="strong">${esc(v.counts)}</span></span></span></button>`;
   let body = "";
   let lastSec;
   let lastWhere;
   for (const p of v.shown) {
     if (p.severity !== lastSec) {
-      body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}<button class="info" data-go="toggle:limits" data-sec="${p.severity}" aria-expanded="${limits}" aria-label="${limits ? "Hide" : "Show"} limits"><ha-icon icon="mdi:information-outline"></ha-icon></button></div>`;
+      body += `<div class="sec ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</div>`;
       lastSec = p.severity;
       lastWhere = undefined;
     }
     body += problemRow(p, p.where === lastWhere);
-    if (limits && p.limit.text)
-      body += `<div class="lim">${limitLine(p.limit)}</div>`;
     lastWhere = p.where;
   }
   if (v.more)
-    body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${v.more} more</span><span class="pk">on the Air screen</span><span class="pv"></span></button>`;
-  return `<div class="panel full">${head(`<span class="strong">${esc(v.counts)}</span>`, cls, "Status: " + v.counts)}<div class="pt">${body}</div></div>`;
-}
-function limitLine(l) {
-  const src = l.source ? l.url ? `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.source)}</a>` : esc(l.source) : "";
-  const tail = [src, l.note ? esc(l.note) : ""].filter(Boolean).join(", ");
-  return esc(l.text) + (tail ? ` · ${tail}` : "");
+    body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${v.more} more</span><span class="pk">on the Air screen</span></button>`;
+  return `<div class="panel full">${head}<div class="pt">${body}</div></div>`;
 }
 function problemRow(p, sameWhere) {
   const label = `${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`;
   return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(label)}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${esc(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></button>`;
+}
+function renderSheet(v, statusGo = "") {
+  let body = "";
+  let lastSec;
+  for (const p of v.problems) {
+    if (p.severity !== lastSec) {
+      body += `<h3 class="shs ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</h3>`;
+      lastSec = p.severity;
+    }
+    const l = p.limit;
+    const tail = l.note ? `<span class="shn">, ${esc(l.note)}</span>` : "";
+    const line = l.url && l.source ? `<a class="src" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><span class="shl">${esc(l.text)} · <span class="sn">${esc(l.source)}</span>${tail}</span><span class="ar" aria-hidden="true">↗</span><span class="vh"> (opens in a new window)</span></a>` : `<div class="shl nolink">${esc([l.text, l.source ?? "", l.note ?? ""].filter(Boolean).join(" · "))}</div>`;
+    body += `<div class="shi"><div class="shp"><b>${esc(p.where)}</b> · ${esc(p.what)} <span class="v">${esc(p.value)}${p.unit ? " " + esc(p.unit) : ""}</span></div>${line}</div>`;
+  }
+  return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">Limits crossed</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${body}${statusGo ? `<button class="sha" data-go="${statusGo}">Open the Air screen<span aria-hidden="true">›</span></button>` : ""}</div></div>`;
 }
 var flagged = (r) => !!r && (r.level === "caution" || r.level === "warning");
 function roomsBlock(v) {
@@ -308,7 +346,7 @@ function roomsBlock(v) {
   }).join("")}</div>`;
 }
 var tile = (go, ic, name, state, label, cls = "") => `<button class="tile ${cls}" data-go="${go}" aria-label="${esc(label)}">${icon(ic)}<span class="tx"><span class="tn">${esc(name)}</span><span class="ts">${state}</span></span></button>`;
-function renderHome(v, config, limits = false) {
+function renderHome(v, config) {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
   let tiles = "";
   if (v.lights) {
@@ -324,7 +362,7 @@ function renderHome(v, config, limits = false) {
     const grid = w.details.length ? `<span class="wg">${w.details.map((d) => `<span class="wd"><span class="wl">${esc(d.label)}</span><span class="wv">${esc(d.value)}</span></span>`).join("")}</span>` : "";
     tiles += `<button class="tile wx full" data-go="more-info:${config.weather}" aria-label="${esc(label)}"><span class="wh">${icon("mdi:weather-partly-cloudy")}<span class="tx"><span class="tn">Weather</span><span class="ts">${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}</span></span></span>${grid}</button>`;
   }
-  return `<div class="home">${statusPanel(v, statusGo, limits)}${roomsBlock(v)}${tiles}</div>`;
+  return `<div class="home">${statusPanel(v, statusGo)}${roomsBlock(v)}${tiles}</div>`;
 }
 
 // src/home-glass-card.ts
@@ -392,7 +430,6 @@ class HomeGlassCard extends HTMLElement {
   _hass;
   today;
   unsubscribe;
-  limits = false;
   constructor() {
     super();
     this.root.addEventListener("click", (e) => {
@@ -401,20 +438,31 @@ class HomeGlassCard extends HTMLElement {
         return;
       const [kind, arg] = [go.slice(0, go.indexOf(":")), go.slice(go.indexOf(":") + 1)];
       if (kind === "path") {
+        this.root.querySelector("dialog.sheet")?.close();
         history.pushState(null, "", arg);
         window.dispatchEvent(new CustomEvent("location-changed"));
       } else if (kind === "more-info") {
         this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: arg }, bubbles: true, composed: true }));
-      } else if (kind === "toggle") {
-        const sec = e.target.closest("[data-sec]")?.dataset.sec;
-        this.limits = !this.limits;
-        if (this._hass)
-          this.render(this._hass);
-        this.root.querySelector(`[data-sec="${sec}"]`)?.focus();
+      } else if (kind === "sheet") {
+        const d = this.root.querySelector("dialog.sheet");
+        if (!d || !this._hass || !this.config)
+          return;
+        d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "");
+        d.showModal();
+        d.querySelector("#sh-t")?.focus();
+      } else if (kind === "close") {
+        this.root.querySelector("dialog.sheet")?.close();
       } else if (kind === "run") {
         this._hass?.callService?.(arg.split(".")[0], "turn_on", { entity_id: arg });
       }
     });
+  }
+  wireSheet(d) {
+    d.addEventListener("click", (e) => {
+      if (e.target === d)
+        d.close();
+    });
+    d.addEventListener("close", () => this.root.querySelector('[data-go="sheet:limits"]')?.focus());
   }
   setConfig(config) {
     this.config = validate(config);
@@ -440,6 +488,7 @@ class HomeGlassCard extends HTMLElement {
       this.startForecast();
   }
   disconnectedCallback() {
+    this.root.querySelector("dialog.sheet")?.close();
     this.stopForecast();
   }
   startForecast() {
@@ -459,7 +508,11 @@ class HomeGlassCard extends HTMLElement {
   render(hass) {
     const config = this.config;
     if (config.layout === "home") {
-      this.root.innerHTML = `<style>${homeCss}</style>${renderHome(homeView(config, hass.states, this.today), config, this.limits)}`;
+      if (!this.root.querySelector("#home")) {
+        this.root.innerHTML = `<style>${homeCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+        this.wireSheet(this.root.querySelector("dialog.sheet"));
+      }
+      this.root.querySelector("#home").innerHTML = renderHome(homeView(config, hass.states, this.today), config);
       return;
     }
     const rooms = view(config, hass.states);

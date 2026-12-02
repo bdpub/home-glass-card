@@ -190,7 +190,7 @@ describe("weather details", () => {
   });
 });
 
-describe("limits behind the ⓘ", () => {
+describe("limits in the sheet", () => {
   test("each problem names its limit and source", () => {
     const ps = problems(validate(home), { ...hs, "sensor.co2b": st("2100", "ppm"), "sensor.pm": st("18"), "sensor.voc": st("458"), "sensor.t": st("60", "°F"), "sensor.f": st("6", "%"), "fan.lr": st("unavailable") });
     const line = (l: (typeof ps)[number]["limit"]) => l.text + ([l.source, l.note].filter(Boolean).length ? " · " + [l.source, l.note].filter(Boolean).join(", ") : "");
@@ -203,5 +203,35 @@ describe("limits behind the ⓘ", () => {
       "Purifier: Not reachable: check its power and Wi-Fi",
     ]);
     expect(ps.filter((p) => p.limit.source).every((p) => p.limit.url?.startsWith("https://"))).toBe(true);
+  });
+});
+
+import { renderHome, renderSheet } from "./home-layout";
+
+describe("status head and limits sheet", () => {
+  const bad = { ...hs, "sensor.co2b": st("2100", "ppm"), "sensor.voc": st("458"), "fan.lr": st("unavailable") };
+  test("with problems the head opens the sheet; rows still open their room; no ⓘ left", () => {
+    const html = renderHome(homeView(validate(home), bad), validate(home));
+    expect(html).toContain('data-go="sheet:limits" aria-haspopup="dialog"');
+    expect(html).toContain("Limits ›");
+    expect(html).toContain('data-go="path:/br"');
+    expect(html).not.toContain('class="info"');
+    expect(html).not.toContain("toggle:");
+  });
+  test("all OK: the head still goes to the Air screen", () => {
+    const html = renderHome(homeView(validate(home), hs), validate(home));
+    expect(html).toContain('data-go="path:/air-quality" aria-label="Status: all OK"');
+    expect(html).not.toContain("sheet:limits");
+  });
+  test("the sheet lists every problem, even behind +N more; links open safely; offline has no link", () => {
+    const v = homeView(validate({ ...home, max_problems: 1 }), bad);
+    expect(v.more).toBeGreaterThan(0);
+    const sheet = renderSheet(v, "path:/air-quality");
+    for (const p of v.problems) expect(sheet).toContain(p.what);
+    const links = sheet.match(/<a [^>]*>/g) ?? [];
+    expect(links.length).toBe(2); // CO₂ (UBA) and VOC (Sensirion); the offline purifier has none
+    for (const a of links) expect(a).toContain('target="_blank" rel="noopener noreferrer"');
+    expect(sheet).toContain('data-go="path:/air-quality"');
+    expect(renderSheet(v, "")).not.toContain("Open the Air screen");
   });
 });

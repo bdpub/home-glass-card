@@ -2,7 +2,7 @@
 // Dark-cockpit rule: normal is quiet; only abnormal readings light up (amber caution, red warning).
 // Layout and sizes from the C1 "raised panel" wireframe: 4/8/12/16/24 spacing, 4 px baseline,
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
-import { homeCss, renderHome } from "./home-layout";
+import { homeCss, renderHome, renderSheet } from "./home-layout";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 
 interface Hass {
@@ -89,30 +89,41 @@ class HomeGlassCard extends HTMLElement {
   private _hass?: Hass;
   private today?: { temperature?: number; templow?: number };
   private unsubscribe?: Promise<() => void>;
-  private limits = false; // Status panel ⓘ open?
 
   constructor() {
     super();
-    // one click handler for every target: data-go = "path:/x" | "more-info:entity" | "run:script.x" | "toggle:limits"
+    // one click handler for every target: data-go = "path:/x" | "more-info:entity" | "run:script.x" | "sheet:limits" | "close:sheet"
     this.root.addEventListener("click", (e) => {
       const go = (e.target as HTMLElement).closest<HTMLElement>("[data-go]")?.dataset.go;
       if (!go) return;
       const [kind, arg] = [go.slice(0, go.indexOf(":")), go.slice(go.indexOf(":") + 1)];
       if (kind === "path") {
+        this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
         history.pushState(null, "", arg);
         window.dispatchEvent(new CustomEvent("location-changed"));
       } else if (kind === "more-info") {
         this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: arg }, bubbles: true, composed: true }));
-      } else if (kind === "toggle") {
-        // show/hide each problem's limit; keep focus on the ⓘ that was pressed
-        const sec = (e.target as HTMLElement).closest<HTMLElement>("[data-sec]")?.dataset.sec;
-        this.limits = !this.limits;
-        if (this._hass) this.render(this._hass);
-        this.root.querySelector<HTMLElement>(`[data-sec="${sec}"]`)?.focus();
+      } else if (kind === "sheet") {
+        const d = this.root.querySelector<HTMLDialogElement>("dialog.sheet");
+        if (!d || !this._hass || !this.config) return;
+        // content is a snapshot taken on open; hass updates re-render the page behind it, not the sheet
+        d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "");
+        d.showModal();
+        d.querySelector<HTMLElement>("#sh-t")?.focus(); // the title, not Close: announces the sheet, no focus ring on touch
+      } else if (kind === "close") {
+        this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
       } else if (kind === "run") {
         void this._hass?.callService?.(arg.split(".")[0], "turn_on", { entity_id: arg });
       }
     });
+  }
+
+  /** Backdrop tap closes the sheet (Esc is native); focus returns to the Status head. */
+  private wireSheet(d: HTMLDialogElement) {
+    d.addEventListener("click", (e) => {
+      if (e.target === d) d.close();
+    });
+    d.addEventListener("close", () => this.root.querySelector<HTMLElement>('[data-go="sheet:limits"]')?.focus());
   }
 
   setConfig(config: unknown) {
@@ -139,6 +150,7 @@ class HomeGlassCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
     this.stopForecast();
   }
 
@@ -165,7 +177,12 @@ class HomeGlassCard extends HTMLElement {
   private render(hass: Hass) {
     const config = this.config!;
     if (config.layout === "home") {
-      this.root.innerHTML = `<style>${homeCss}</style>${renderHome(homeView(config, hass.states, this.today), config, this.limits)}`;
+      // the dialog lives outside the re-rendered part, so a state update never closes an open sheet
+      if (!this.root.querySelector("#home")) {
+        this.root.innerHTML = `<style>${homeCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+        this.wireSheet(this.root.querySelector<HTMLDialogElement>("dialog.sheet")!);
+      }
+      this.root.querySelector("#home")!.innerHTML = renderHome(homeView(config, hass.states, this.today), config);
       return;
     }
     const rooms = view(config, hass.states);

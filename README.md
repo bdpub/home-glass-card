@@ -21,9 +21,10 @@ aligned table, one per line, grouped ▲ Warning / ● Caution / ◌ Offline:
   Living Room    PM2.5          no data
 ```
 
-Each section heading (Warning / Caution / Offline) has an ⓘ button: tap it to show, under each problem, the limit that
-was crossed and who sets it ("Limit 2000 ppm · Germany's UBA"), with the source linked to the standard itself;
-tap again to hide.
+With problems, the whole Status head is a button ("Limits ›"): it opens a **Limits crossed** sheet listing every
+problem (also those behind "+N more"), the limit crossed and who sets it, each source a full-width link to the
+standard, plus "Open the Air screen". Problem rows stay one tap to their room. Every row is at least 44 px tall
+(Apple HIG), so a long list may scroll. With nothing wrong, the head goes straight to `status_path`.
 
 Then one line per room (temperature largest; tap opens the room), then tiles for Lights (how many
 on; tap for which), Sunset (runs a script) and Weather, full width: now plus today's high/low, then
@@ -33,7 +34,7 @@ labelled wind, humidity, pressure and UV index from the weather entity (any it d
 ```yaml
 type: custom:home-glass-card
 layout: home
-status_path: /air-quality          # Status head and "+N more" open this
+status_path: /air-quality          # "All OK" head, "+N more" and the sheet's last row open this
 max_problems: 5
 rooms:
   - name: Living Room
