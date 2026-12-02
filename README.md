@@ -6,7 +6,8 @@ Two layouts, one principle: **overview first, details on demand**, with the dark
 ## `layout: home` — the Home screen
 
 Dark cockpit: when nothing needs you, there is **no panel at all**; Home starts with the rooms. When something
-does (including a sensor or purifier gone offline), an **Air** panel appears at the top. Its head names the worst
+does (including a sensor or purifier gone offline), an **Air** panel appears at the top, lit like an
+annunciator: amber tint and outline for Caution, red for Warning, grey outline for Offline. Its head names the worst
 severity once, with glyph and word; problems follow as an aligned table, one per line, and a heading appears only
 where the severity changes:
 

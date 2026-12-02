@@ -224,6 +224,13 @@ var homeCss = `
 
   /* status panel: problems as an aligned table */
   .panel { padding-bottom: 4px; }
+  /* the Air panel is an annunciator: it lights in its severity's colour and stands apart from the rest of Home */
+  .panel.caution, .panel.warning, .panel.offline { margin-bottom: 8px; }
+  .panel.caution { background: color-mix(in srgb, var(--warning-color) 12%, var(--card-background-color));
+                   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--warning-color) 60%, transparent); }
+  .panel.warning { background: color-mix(in srgb, var(--error-color) 10%, var(--card-background-color));
+                   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--error-color) 60%, transparent); }
+  .panel.offline { box-shadow: inset 0 0 0 2px var(--divider-color); }
   .pt { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(max-content, 1fr); column-gap: 16px;
         margin: 0 12px; padding: 0 0 4px; border-top: 1px solid var(--divider-color); }
   .pt.flat .pw { padding-left: 0; } /* one severity: no headings, so no indent under them */
@@ -324,7 +331,7 @@ function statusPanel(v, statusGo) {
   if (v.more)
     body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${v.more} more</span><span class="pk">on the Air screen</span></button>`;
   const flat = new Set(v.shown.map((p) => p.severity)).size === 1 ? " flat" : "";
-  return `<div class="panel full">${head}<div class="pt${flat}">${body}</div></div>`;
+  return `<div class="panel full ${worst}">${head}<div class="pt${flat}">${body}</div></div>`;
 }
 function problemRow(p, sameWhere) {
   const label = spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`);
