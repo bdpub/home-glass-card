@@ -188,7 +188,46 @@ export interface HomeView {
   worst: Severity | "ok";
   rooms: RoomLine[];
   lights?: { on: string[]; path?: string };
-  weather?: { condition: string; temperature: string; unit: string; high?: string; low?: string };
+  weather?: { condition: string; temperature: string; unit: string; high?: string; low?: string; details: Detail[] };
+}
+
+/** One labelled outdoor value under the weather line ("Wind" / "8 mph W"). */
+export interface Detail {
+  label: string;
+  value: string;
+  spoken: string; // for the screen-reader label
+}
+
+const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+const WORDS: Record<string, string> = { N: "north", NE: "northeast", E: "east", SE: "southeast", S: "south", SW: "southwest", W: "west", NW: "northwest" };
+
+/** Wind, humidity, pressure and UV from the weather entity; anything it doesn't report is left out. */
+export function weatherDetails(a: Record<string, unknown>): Detail[] {
+  const num = (k: string) => (typeof a[k] === "number" && Number.isFinite(a[k]) ? (a[k] as number) : undefined);
+  const out: Detail[] = [];
+  const ws = num("wind_speed");
+  if (ws !== undefined) {
+    const unit = (a.wind_speed_unit as string | undefined) ?? "";
+    const b = num("wind_bearing");
+    const dir = b === undefined ? "" : COMPASS[Math.round((((b % 360) + 360) % 360) / 45) % 8];
+    const calm = Math.round(ws) === 0;
+    out.push({
+      label: "Wind",
+      value: calm ? "Calm" : `${Math.round(ws)} ${unit}${dir ? " " + dir : ""}`,
+      spoken: calm ? "wind calm" : `wind ${Math.round(ws)} ${unit}${dir ? " from the " + WORDS[dir] : ""}`,
+    });
+  }
+  const h = num("humidity");
+  if (h !== undefined) out.push({ label: "Humidity", value: `${Math.round(h)}%`, spoken: `humidity ${Math.round(h)} %` });
+  const p = num("pressure");
+  if (p !== undefined) {
+    const unit = (a.pressure_unit as string | undefined) ?? "";
+    const v = unit === "inHg" ? p.toFixed(2) : /hPa|mbar/.test(unit) ? String(Math.round(p)) : String(Math.round(p * 10) / 10);
+    out.push({ label: "Pressure", value: `${v} ${unit}`.trim(), spoken: `pressure ${v} ${unit}` });
+  }
+  const uv = num("uv_index");
+  if (uv !== undefined) out.push({ label: "UV index", value: String(Math.round(uv)), spoken: `UV index ${Math.round(uv)}` });
+  return out;
 }
 
 const SEV_ORDER: Record<Severity, number> = { warning: 0, caution: 1, offline: 2 };
@@ -270,6 +309,7 @@ export function homeView(config: CardConfig, states: States, forecastToday?: { t
       unit: (w.attributes.temperature_unit as string | undefined) ?? "°",
       high: r(forecastToday?.temperature),
       low: r(forecastToday?.templow),
+      details: weatherDetails(w.attributes),
     };
   }
 

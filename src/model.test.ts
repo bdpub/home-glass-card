@@ -109,7 +109,7 @@ describe("home view", () => {
     expect(v.worst).toBe("ok");
     expect(v.rooms.map((r) => `${r.name} ${r.temperature?.value ?? "-"} ${r.humidity?.value}`)).toEqual(["Living Room 72 45", "Bedroom - 58"]);
     expect(v.lights).toEqual({ path: "/lights", on: ["Kitchen", "Front door"] });
-    expect(v.weather).toEqual({ condition: "Partly cloudy", temperature: "55", unit: "°F", high: "61", low: "53" });
+    expect(v.weather).toEqual({ condition: "Partly cloudy", temperature: "55", unit: "°F", high: "61", low: "53", details: [] });
   });
 
   test("problems: one per line, worst first, then room order; comfort keeps its direction", () => {
@@ -169,5 +169,23 @@ describe("actions", () => {
   });
   test("incomplete actions are ignored", () => {
     expect(actionsOf(validate({ ...home, actions: [{ name: "x" } as never] }))).toEqual([]);
+  });
+});
+
+import { weatherDetails } from "./model";
+
+describe("weather details", () => {
+  test("wind, humidity, pressure, UV with units, labels and spoken text", () => {
+    const d = weatherDetails({ wind_speed: 8.08, wind_speed_unit: "mph", wind_bearing: 281.2, humidity: 90, pressure: 29.63, pressure_unit: "inHg", uv_index: 0.0 });
+    expect(d.map((x) => `${x.label}: ${x.value}`)).toEqual(["Wind: 8 mph W", "Humidity: 90%", "Pressure: 29.63 inHg", "UV index: 0"]);
+    expect(d[0].spoken).toBe("wind 8 mph from the west");
+  });
+  test("calm wind, hPa pressure, north wraps at 360", () => {
+    expect(weatherDetails({ wind_speed: 0.3, wind_speed_unit: "km/h", wind_bearing: 10 })[0].value).toBe("Calm");
+    expect(weatherDetails({ wind_speed: 12, wind_speed_unit: "km/h", wind_bearing: 350 })[0].value).toBe("12 km/h N");
+    expect(weatherDetails({ pressure: 1013.4, pressure_unit: "hPa" })[0].value).toBe("1013 hPa");
+  });
+  test("missing values are left out", () => {
+    expect(weatherDetails({ humidity: 50 }).map((x) => x.label)).toEqual(["Humidity"]);
   });
 });

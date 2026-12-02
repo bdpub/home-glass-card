@@ -53,6 +53,37 @@ function view(config, states) {
     return { name: r.name, path: r.path, header, primary, secondary, label: [r.name, status, ...spoken].join(", ") };
   });
 }
+var COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+var WORDS = { N: "north", NE: "northeast", E: "east", SE: "southeast", S: "south", SW: "southwest", W: "west", NW: "northwest" };
+function weatherDetails(a) {
+  const num = (k) => typeof a[k] === "number" && Number.isFinite(a[k]) ? a[k] : undefined;
+  const out = [];
+  const ws = num("wind_speed");
+  if (ws !== undefined) {
+    const unit = a.wind_speed_unit ?? "";
+    const b = num("wind_bearing");
+    const dir = b === undefined ? "" : COMPASS[Math.round((b % 360 + 360) % 360 / 45) % 8];
+    const calm = Math.round(ws) === 0;
+    out.push({
+      label: "Wind",
+      value: calm ? "Calm" : `${Math.round(ws)} ${unit}${dir ? " " + dir : ""}`,
+      spoken: calm ? "wind calm" : `wind ${Math.round(ws)} ${unit}${dir ? " from the " + WORDS[dir] : ""}`
+    });
+  }
+  const h = num("humidity");
+  if (h !== undefined)
+    out.push({ label: "Humidity", value: `${Math.round(h)}%`, spoken: `humidity ${Math.round(h)} %` });
+  const p = num("pressure");
+  if (p !== undefined) {
+    const unit = a.pressure_unit ?? "";
+    const v = unit === "inHg" ? p.toFixed(2) : /hPa|mbar/.test(unit) ? String(Math.round(p)) : String(Math.round(p * 10) / 10);
+    out.push({ label: "Pressure", value: `${v} ${unit}`.trim(), spoken: `pressure ${v} ${unit}` });
+  }
+  const uv = num("uv_index");
+  if (uv !== undefined)
+    out.push({ label: "UV index", value: String(Math.round(uv)), spoken: `UV index ${Math.round(uv)}` });
+  return out;
+}
 var SEV_ORDER = { warning: 0, caution: 1, offline: 2 };
 function problems(config, states) {
   const out = [];
@@ -132,7 +163,8 @@ function homeView(config, states, forecastToday) {
       temperature: Number.isFinite(t) ? String(Math.round(t)) : "–",
       unit: w.attributes.temperature_unit ?? "°",
       high: r(forecastToday?.temperature),
-      low: r(forecastToday?.templow)
+      low: r(forecastToday?.templow),
+      details: weatherDetails(w.attributes)
     };
   }
   return { problems: all, shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
@@ -183,6 +215,13 @@ var homeCss = `
   .rh { font-size: 14px; white-space: nowrap; }
   .rt { font-size: 24px; line-height: 32px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .rt small { font-size: .58em; margin-left: 2px; }
+  /* weather: full width, the current line then labelled outdoor values two-up */
+  .wx { flex-direction: column; align-items: stretch; gap: 8px; }
+  .wh { display: flex; align-items: center; gap: 12px; }
+  .wg { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 12px; padding-left: 52px; }
+  .wd { display: grid; min-width: 0; }
+  .wl { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .wv { font-size: 16px; line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .flag { font-weight: 700; text-decoration: underline 3px var(--warning-color); text-underline-offset: 4px; }
 `;
 var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -239,7 +278,9 @@ function renderHome(v, config) {
   if (v.weather && config.weather) {
     const w = v.weather;
     const hl = w.high && w.low ? ` <span class="sub">H ${esc(w.high)}° L ${esc(w.low)}°</span>` : "";
-    tiles += tile("more-info:" + config.weather, "mdi:weather-partly-cloudy", "Weather", `${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}`, `Weather: ${w.temperature} ${w.unit}, ${w.condition}${w.high && w.low ? `, high ${w.high}, low ${w.low}` : ""}`);
+    const label = [`Weather: ${w.temperature} ${w.unit}, ${w.condition}`, w.high && w.low ? `high ${w.high}, low ${w.low}` : "", ...w.details.map((d) => d.spoken)].filter(Boolean).join(", ");
+    const grid = w.details.length ? `<span class="wg">${w.details.map((d) => `<span class="wd"><span class="wl">${esc(d.label)}</span><span class="wv">${esc(d.value)}</span></span>`).join("")}</span>` : "";
+    tiles += `<button class="tile wx full" data-go="more-info:${config.weather}" aria-label="${esc(label)}"><span class="wh">${icon("mdi:weather-partly-cloudy")}<span class="tx"><span class="tn">Weather</span><span class="ts">${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}</span></span></span>${grid}</button>`;
   }
   return `<div class="home">${statusPanel(v, statusGo)}${roomsBlock(v)}${tiles}</div>`;
 }

@@ -1,7 +1,8 @@
 // Home layout ("overview first, details on demand"), from the layout-B prototype:
 // a Status panel in a fixed top slot ("All OK" when quiet; otherwise problems as an aligned
 // where · what · value table grouped Warning / Caution / Offline), then one line per room
-// (temperature largest), then quiet tiles two-up: Lights, Sunset, Weather.
+// (temperature largest), then quiet tiles two-up: Lights, Sunset; Weather full width with wind, humidity,
+// pressure and UV.
 // Tiles follow HA's Filter-tile pattern: grey icon when OK, coloured icon + word when not.
 // Every interactive element carries data-go: "path:/x", "more-info:entity", or "run:script.x".
 import { type CardConfig, type HomeView, type Problem, type Reading, type Severity, actionsOf } from "./model";
@@ -50,6 +51,13 @@ export const homeCss = `
   .rh { font-size: 14px; white-space: nowrap; }
   .rt { font-size: 24px; line-height: 32px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .rt small { font-size: .58em; margin-left: 2px; }
+  /* weather: full width, the current line then labelled outdoor values two-up */
+  .wx { flex-direction: column; align-items: stretch; gap: 8px; }
+  .wh { display: flex; align-items: center; gap: 12px; }
+  .wg { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 12px; padding-left: 52px; }
+  .wd { display: grid; min-width: 0; }
+  .wl { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .wv { font-size: 16px; line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .flag { font-weight: 700; text-decoration: underline 3px var(--warning-color); text-underline-offset: 4px; }
 `;
 
@@ -128,13 +136,15 @@ export function renderHome(v: HomeView, config: CardConfig): string {
   if (v.weather && config.weather) {
     const w = v.weather;
     const hl = w.high && w.low ? ` <span class="sub">H ${esc(w.high)}° L ${esc(w.low)}°</span>` : "";
-    tiles += tile(
-      "more-info:" + config.weather,
+    const label = [`Weather: ${w.temperature} ${w.unit}, ${w.condition}`, w.high && w.low ? `high ${w.high}, low ${w.low}` : "", ...w.details.map((d) => d.spoken)]
+      .filter(Boolean)
+      .join(", ");
+    const grid = w.details.length
+      ? `<span class="wg">${w.details.map((d) => `<span class="wd"><span class="wl">${esc(d.label)}</span><span class="wv">${esc(d.value)}</span></span>`).join("")}</span>`
+      : "";
+    tiles += `<button class="tile wx full" data-go="more-info:${config.weather}" aria-label="${esc(label)}"><span class="wh">${icon(
       "mdi:weather-partly-cloudy",
-      "Weather",
-      `${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}`,
-      `Weather: ${w.temperature} ${w.unit}, ${w.condition}${w.high && w.low ? `, high ${w.high}, low ${w.low}` : ""}`,
-    );
+    )}<span class="tx"><span class="tn">Weather</span><span class="ts">${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}</span></span></span>${grid}</button>`;
   }
   return `<div class="home">${statusPanel(v, statusGo)}${roomsBlock(v)}${tiles}</div>`;
 }
