@@ -218,8 +218,9 @@ var homeCss = `
   /* weather: full width, the current line then labelled outdoor values two-up */
   .wx { flex-direction: column; align-items: stretch; gap: 8px; }
   .wh { display: flex; align-items: center; gap: 12px; }
-  .wg { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 12px; padding-left: 52px; }
-  .wd { display: grid; min-width: 0; }
+  .wg { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  /* each value in its own recessed well, so the four read as separate readings */
+  .wd { display: grid; min-width: 0; padding: 8px 12px; border-radius: 8px; background: rgba(var(--rgb-primary-text-color, 95,99,104), .06); }
   .wl { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
   .wv { font-size: 16px; line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .flag { font-weight: 700; text-decoration: underline 3px var(--warning-color); text-underline-offset: 4px; }
