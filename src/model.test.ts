@@ -290,6 +290,10 @@ describe("bottom tab bar (layout: nav)", () => {
     expect(html).toContain('aria-label="My Home"');
     expect(renderNav([...tabs, tabs[0], tabs[1]], "/my-home/home")).not.toContain("compact");
   });
+  test("the bar is pinned to the screen, with an in-flow spacer keeping the footer's height", () => {
+    const html = renderNav(tabs, "/my-home/home");
+    expect(html.startsWith('<div class="slot" aria-hidden="true"></div><div class="pin">')).toBe(true);
+  });
   test("tabs are real links that navigate in-app", () => {
     expect(renderNav(tabs, "/my-home/home")).toContain('<a class="tab" href="/my-home/lights" data-go="path:/my-home/lights"');
   });

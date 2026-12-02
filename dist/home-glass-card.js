@@ -385,6 +385,13 @@ function renderHome(v, config) {
 // src/nav.ts
 var navCss = `
   :host { display: block; }
+  /* Pinned to the screen like an iOS tab bar: scrolling never moves it (HA's sticky footer alone rides up with the
+     content at the end of a view). The in-flow spacer keeps the footer's height, so the last cards can scroll
+     clear of the bar. Nothing between the footer and the page creates a containing block (HA 2026.12). */
+  .slot { height: 58px; }
+  .pin { position: fixed; left: 0; right: 0; z-index: 5; display: flex; justify-content: center; padding: 0 16px;
+         bottom: max(8px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); pointer-events: none; }
+  .pin .bar { pointer-events: auto; width: 100%; max-width: 600px; box-sizing: border-box; }
   .bar { display: flex; gap: 8px; align-items: stretch; }
   .bar .tabbar { flex: 1; min-width: 0; }
   .tabbar { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 2px; padding: 4px; border-radius: 24px;
@@ -419,10 +426,10 @@ function activeTab(tabs, pathname) {
 }
 function renderNav(tabs, pathname, label = "Sections") {
   const cur = activeTab(tabs, pathname);
-  return `<div class="bar${tabs.length <= 3 ? " compact" : ""}"><nav class="tabbar" aria-label="${esc2(label)}" style="--n:${tabs.length}">${tabs.map((t, i) => {
+  return `<div class="slot" aria-hidden="true"></div><div class="pin"><div class="bar${tabs.length <= 3 ? " compact" : ""}"><nav class="tabbar" aria-label="${esc2(label)}" style="--n:${tabs.length}">${tabs.map((t, i) => {
     const on = i === cur;
     return `<a class="tab" href="${esc2(t.path)}" data-go="path:${esc2(t.path)}"${on ? ' aria-current="page"' : ""}><ha-icon icon="${esc2(on ? t.active_icon ?? t.icon : t.icon)}" aria-hidden="true"></ha-icon><span class="tl">${esc2(t.name)}</span></a>`;
-  }).join("")}</nav></div>`;
+  }).join("")}</nav></div></div>`;
 }
 var HIDE_TABS_CSS = `div:not(.edit-mode) > .header .toolbar > ha-tab-group { visibility: hidden; }`;
 function findHuiRoot(el) {

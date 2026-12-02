@@ -67,7 +67,7 @@ actions:                           # more one-tap tiles that run a script
 
 A floating, labelled tab bar (iOS-style: icon above a one-word label; the current tab gets a filled icon, bold
 label and a pill, plus `aria-current`, never colour alone). Put it in each view's sticky footer (sections views,
-HA 2026.3+). Tabs are real links; tapping the current tab scrolls to the top. While the bar is on screen it hides
+HA 2026.3+); the bar itself is pinned to the bottom of the screen (like an iOS tab bar), so scrolling never moves it, while a spacer keeps room for the last cards. Tabs are real links; tapping the current tab scrolls to the top. While the bar is on screen it hides
 HA's view tabs in the top row (☰ and ⋮ stay; nothing changes in edit mode); set `hide_tabs: false` where the
 dashboard's own tabs should stay.
 
