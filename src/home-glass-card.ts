@@ -152,38 +152,48 @@ class HomeGlassCard extends HTMLElement {
   }
 
   // ---- layout: history (append-only log in a text helper) ----
-  private hist: RawState[] = [];
-  private histState?: unknown;
+  private hist: Record<string, RawState[]> = {};
+  private histState: unknown[] = [];
+  private logsOf() {
+    const c = this.config!;
+    return c.logs?.length ? c.logs : [{ entity: c.entity!, label: "" }];
+  }
   private timer?: number;
   private async loadHistory() {
     const c = this.config!;
     const h = this._hass;
-    if (!h?.callWS || !c.entity) return;
+    if (!h?.callWS) return;
+    const ids = this.logsOf().map((l) => l.entity);
     const start = new Date(Date.now() - (c.hours ?? 240) * 3600e3).toISOString();
     try {
       const r = await h.callWS<Record<string, RawState[]>>({
-        type: "history/history_during_period", start_time: start, entity_ids: [c.entity],
+        type: "history/history_during_period", start_time: start, entity_ids: ids,
         include_start_time_state: true, significant_changes_only: false, minimal_response: false, no_attributes: true,
       });
-      this.hist = r[c.entity] ?? [];
+      this.hist = Object.fromEntries(ids.map((id) => [id, r[id] ?? []]));
     } catch {
-      this.hist = [];
+      this.hist = {};
     }
     this.mergeCurrent();
     this.renderHistory();
   }
   /** The newest entry may not be in the recorder yet: append the live state if it's missing. */
   private mergeCurrent() {
-    const s = this._hass?.states[this.config!.entity!];
-    if (!s) return;
-    const t = Date.parse((s as unknown as { last_changed?: string }).last_changed ?? "") / 1000;
-    const last = this.hist[this.hist.length - 1];
-    if (!last || (last.s !== s.state && Math.abs((last.lc ?? last.lu ?? 0) - t) > 0.5)) this.hist.push({ s: s.state, lc: t });
+    for (const { entity } of this.logsOf()) {
+      const s = this._hass?.states[entity];
+      if (!s) continue;
+      const rows = (this.hist[entity] ??= []);
+      const t = Date.parse((s as unknown as { last_changed?: string }).last_changed ?? "") / 1000;
+      const last = rows[rows.length - 1];
+      if (!last || (last.s !== s.state && Math.abs((last.lc ?? last.lu ?? 0) - t) > 0.5)) rows.push({ s: s.state, lc: t });
+    }
   }
   private renderHistory() {
     const c = this.config!;
     const now = Date.now();
-    const items = pairEntries(parseEntries(this.hist), now);
+    // merging several logs is presentation: each keeps its own entries; the label says where an event happened
+    const multi = !!c.logs?.length;
+    const items = pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), now);
     this.root.innerHTML = `<style>${historyCss}</style>${
       c.mode === "list" ? renderHistoryList(items, now, c.name ?? "History") : renderHistoryButton(items, now, c.name ?? "History", c.path ? "path:" + c.path : "")
     }`;
@@ -193,7 +203,7 @@ class HomeGlassCard extends HTMLElement {
     this.config = validate(config);
     this.syncTabs();
     if (this.config.layout === "history") {
-      this.histState = undefined;
+      this.histState = [];
       if (this.isConnected && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
       if (this._hass) void this.loadHistory();
       else this.renderHistory();
@@ -211,9 +221,9 @@ class HomeGlassCard extends HTMLElement {
     this._hass = hass;
     if (!this.config || this.config.layout === "nav") return;
     if (this.config.layout === "history") {
-      const st = hass.states[this.config.entity!];
-      if (st !== this.histState) {
-        this.histState = st;
+      const now = this.logsOf().map((l) => hass.states[l.entity]);
+      if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {
+        this.histState = now;
         void this.loadHistory();
       }
       return;

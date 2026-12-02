@@ -20,6 +20,7 @@ export interface CardConfig {
   hide_tabs?: boolean; // hide HA's view tabs in the top row while the bar is on screen (default true); ☰ and ⋮ stay
   // history layout only: an append-only log kept in a text helper (see history.ts)
   entity?: string; // the helper, e.g. input_text.winix_living_room_log
+  logs?: { entity: string; label: string }[]; // several logs merged into one view (e.g. the house-wide Activity)
   mode?: "button" | "list"; // button: newest event + tap to `path`; list: the whole log
   name?: string;
   path?: string;
@@ -112,7 +113,8 @@ export interface RoomView {
 export function validate(config: unknown): CardConfig {
   const c = config as Partial<CardConfig> | undefined;
   if (c?.layout === "history") {
-    if (typeof c.entity !== "string" || !c.entity) throw new Error("home-glass-card: layout history needs `entity` (the log helper)");
+    const multi = Array.isArray(c.logs) && c.logs.length && c.logs.every((l) => l && typeof l.entity === "string" && typeof l.label === "string");
+    if (!multi && (typeof c.entity !== "string" || !c.entity)) throw new Error("home-glass-card: layout history needs `entity` or `logs` (entity + label each)");
     return c as CardConfig;
   }
   if (c?.layout === "nav") {

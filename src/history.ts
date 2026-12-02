@@ -13,9 +13,10 @@ export interface RawState {
   lc?: number; // last changed
 }
 
+// `source` (e.g. "Living Room purifier") is presentation context added when several logs are merged; not stored.
 export type Entry =
-  | { kind: "cmd"; time: number; req: string; why: string; by: string }
-  | { kind: "chg"; time: number; from: string; to: string; why: string };
+  | { kind: "cmd"; time: number; req: string; why: string; by: string; source?: string }
+  | { kind: "chg"; time: number; from: string; to: string; why: string; source?: string };
 
 export type Status = "applied" | "waiting" | "not-applied";
 
@@ -25,7 +26,7 @@ export type Item =
   | { kind: "chg"; entry: Extract<Entry, { kind: "chg" }> };
 
 /** Parse recorded helper values into entries (oldest first); anything that isn't one of ours is skipped. */
-export function parseEntries(rows: RawState[]): Entry[] {
+export function parseEntries(rows: RawState[], source?: string): Entry[] {
   const out: Entry[] = [];
   for (const r of rows) {
     const time = (r.lc ?? r.lu ?? 0) * 1000;
@@ -36,8 +37,8 @@ export function parseEntries(rows: RawState[]): Entry[] {
       continue;
     }
     const str = (k: string) => (typeof v[k] === "string" ? (v[k] as string) : "");
-    if (v.t === "cmd" && str("req")) out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by") });
-    else if (v.t === "chg" && str("to")) out.push({ kind: "chg", time, from: str("from"), to: str("to"), why: str("why") });
+    if (v.t === "cmd" && str("req")) out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), source });
+    else if (v.t === "chg" && str("to")) out.push({ kind: "chg", time, from: str("from"), to: str("to"), why: str("why"), source });
   }
   return out.sort((a, b) => a.time - b.time);
 }
@@ -51,7 +52,8 @@ export function pairEntries(entries: Entry[], now: number, windowMs = 120_000): 
   const items: Item[] = [];
   for (const e of entries) {
     if (e.kind !== "cmd") continue;
-    const result = entries.find((c) => c.kind === "chg" && !used.has(c) && c.time >= e.time && c.time - e.time <= windowMs) as
+    // a command's result is the first change of the SAME log (device) observed within the window
+    const result = entries.find((c) => c.kind === "chg" && c.source === e.source && !used.has(c) && c.time >= e.time && c.time - e.time <= windowMs) as
       | Extract<Entry, { kind: "chg" }>
       | undefined;
     if (result) used.add(result);
@@ -93,6 +95,10 @@ const STATUS: Record<Status, string> = { applied: "applied", waiting: "waiting�
 export function summary(items: Item[], now: number): string {
   const i = items[0];
   if (!i) return "No changes recorded yet";
+  const src = i.entry.source ? `${i.entry.source}: ` : "";
+  return src + summaryOf(i, now);
+}
+function summaryOf(i: Item, now: number): string {
   if (i.kind === "chg") return `${i.entry.from} → ${i.entry.to} · ${i.entry.why || "change"} · ${relative(i.entry.time, now)}`;
   if (i.result) return `${i.result.from} → ${i.result.to} · ${i.entry.why} · ${relative(i.result.time, now)}`;
   return i.status === "waiting" ? `${i.entry.req} requested · waiting… · ${relative(i.entry.time, now)}` : `⚠ ${i.entry.req} not applied · ${relative(i.entry.time, now)}`;
@@ -113,8 +119,10 @@ export const historyCss = `
   .hl ol { list-style: none; margin: 0; padding: 0; }
   .ev { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
   .ev:first-child { border-top: 0; }
-  .ev .tm { font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
-  .ev .l1 { font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+  .ev .tm { grid-row: 1; font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .ev .l1 { grid-column: 2; font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+  .ev .src { grid-column: 2; font-size: 14px; line-height: 20px; font-weight: 700; }
+  .ev .src + .l1 { font-weight: 500; }
   .ev .l2, .ev .l3 { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
   .ev .l3 { color: var(--primary-text-color); }
   .st { font-weight: 600; } .st.not-applied { color: var(--error-color); } .st.waiting { color: var(--warning-color); }
@@ -141,8 +149,9 @@ export function renderHistoryList(items: Item[], now: number, title: string): st
       html += `${lastDay ? "</ol>" : ""}<h3>${esc(d)}</h3><ol>`;
       lastDay = d;
     }
+    const src = i.entry.source ? `<span class="src">${esc(i.entry.source)}</span>` : "";
     if (i.kind === "chg") {
-      html += `<li class="ev"><span class="tm">${esc(clock(i.entry.time))}</span><span class="l1">${esc(`${i.entry.from} → ${i.entry.to}`)}</span><span class="l2">${esc(
+      html += `<li class="ev"><span class="tm">${esc(clock(i.entry.time))}</span>${src}<span class="l1">${esc(`${i.entry.from} → ${i.entry.to}`)}</span><span class="l2">${esc(
         i.entry.why || "change",
       )}</span></li>`;
     } else {
@@ -150,7 +159,7 @@ export function renderHistoryList(items: Item[], now: number, title: string): st
       const res = i.result
         ? `<span class="l3">Result${i.result.time - c.time >= 1000 ? ` ${Math.round((i.result.time - c.time) / 1000)} s later` : ""}: ${esc(`${i.result.from} → ${i.result.to}`)}</span>`
         : `<span class="l3"><span class="st ${i.status}">${esc(STATUS[i.status])}</span></span>`;
-      html += `<li class="ev"><span class="tm">${esc(clock(c.time))}</span><span class="l1">${esc(`Command: ${c.req}`)}</span><span class="l2">${esc(
+      html += `<li class="ev"><span class="tm">${esc(clock(c.time))}</span>${src}<span class="l1">${esc(`Command: ${c.req}`)}</span><span class="l2">${esc(
         [c.why, c.by].filter(Boolean).join(" · "),
       )}</span>${res}</li>`;
     }

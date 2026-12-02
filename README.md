@@ -105,6 +105,21 @@ it (its result); without one it shows *waiting…*, then *⚠ not applied*. `mod
 ("Auto · Low speed → Manual · Turbo · PM2.5 32 µg/m³ ≥ EU limit 25 · 2 min ago") and navigates to `path`;
 `mode: list` shows the whole log by day, newest first. Writers only ever append; nothing is edited or merged.
 
+**Several logs, one view** (e.g. a house-wide Activity): give `logs` instead of `entity`. Each log stays its own;
+merging is presentation only. Every entry shows its label, and a command pairs only with a change from the same
+log.
+
+```yaml
+type: custom:home-glass-card
+layout: history
+mode: button
+name: Activity
+path: /my-home/activity
+logs:
+  - {entity: input_text.winix_living_room_log, label: Living Room purifier}
+  - {entity: input_text.winix_bedroom_log, label: Bedroom purifier}
+```
+
 ```yaml
 type: custom:home-glass-card
 layout: history

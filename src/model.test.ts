@@ -349,3 +349,24 @@ describe("append-only purifier log (layout: history)", () => {
     expect(renderHistoryList([], now, "h")).toContain("No changes recorded yet.");
   });
 });
+
+describe("house-wide Activity (several logs merged)", () => {
+  const T0 = Date.UTC(2026, 11, 2, 20, 0, 0) / 1000;
+  const row = (o: object, t: number) => ({ s: JSON.stringify(o), lc: T0 + t });
+  const now = (T0 + 3600) * 1000;
+  test("each entry says where; a command pairs only with a change from the same device", () => {
+    const lr = parseEntries([row({ t: "cmd", req: "Turbo", why: "PM2.5 32 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 100)], "Living Room purifier");
+    const br = parseEntries([row({ t: "chg", from: "Auto · Low speed", to: "Auto · Medium speed", why: "Winix Auto (odor)" }, 101)], "Bedroom purifier");
+    const items = pairEntries([...lr, ...br], now);
+    expect(items.map((i) => i.kind)).toEqual(["chg", "cmd"]); // the bedroom change is not the living room command's result
+    expect(items[1]).toMatchObject({ status: "not-applied" });
+    expect(summary(items, now)).toBe("Bedroom purifier: Auto · Low speed → Auto · Medium speed · Winix Auto (odor) · 58 min ago");
+    const list = renderHistoryList(items, now, "Activity");
+    expect(list).toContain('<span class="src">Bedroom purifier</span>');
+    expect(list).toContain('<span class="src">Living Room purifier</span>');
+  });
+  test("validate: logs (entity + label each) instead of entity", () => {
+    expect(validate({ layout: "history", logs: [{ entity: "input_text.a", label: "A" }] }).layout).toBe("history");
+    expect(() => validate({ layout: "history", logs: [{ entity: "input_text.a" }] })).toThrow();
+  });
+});

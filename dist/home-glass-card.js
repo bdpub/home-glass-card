@@ -12,8 +12,9 @@ var SECONDARY = ["temperature", "humidity", "voc"];
 function validate(config) {
   const c = config;
   if (c?.layout === "history") {
-    if (typeof c.entity !== "string" || !c.entity)
-      throw new Error("home-glass-card: layout history needs `entity` (the log helper)");
+    const multi = Array.isArray(c.logs) && c.logs.length && c.logs.every((l) => l && typeof l.entity === "string" && typeof l.label === "string");
+    if (!multi && (typeof c.entity !== "string" || !c.entity))
+      throw new Error("home-glass-card: layout history needs `entity` or `logs` (entity + label each)");
     return c;
   }
   if (c?.layout === "nav") {
@@ -470,7 +471,7 @@ function releaseTabs(el) {
 }
 
 // src/history.ts
-function parseEntries(rows) {
+function parseEntries(rows, source) {
   const out = [];
   for (const r of rows) {
     const time = (r.lc ?? r.lu ?? 0) * 1000;
@@ -482,9 +483,9 @@ function parseEntries(rows) {
     }
     const str = (k) => typeof v[k] === "string" ? v[k] : "";
     if (v.t === "cmd" && str("req"))
-      out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by") });
+      out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), source });
     else if (v.t === "chg" && str("to"))
-      out.push({ kind: "chg", time, from: str("from"), to: str("to"), why: str("why") });
+      out.push({ kind: "chg", time, from: str("from"), to: str("to"), why: str("why"), source });
   }
   return out.sort((a, b) => a.time - b.time);
 }
@@ -494,7 +495,7 @@ function pairEntries(entries, now, windowMs = 120000) {
   for (const e of entries) {
     if (e.kind !== "cmd")
       continue;
-    const result = entries.find((c) => c.kind === "chg" && !used.has(c) && c.time >= e.time && c.time - e.time <= windowMs);
+    const result = entries.find((c) => c.kind === "chg" && c.source === e.source && !used.has(c) && c.time >= e.time && c.time - e.time <= windowMs);
     if (result)
       used.add(result);
     items.push({ kind: "cmd", entry: e, result, status: result ? "applied" : now - e.time > windowMs ? "not-applied" : "waiting" });
@@ -535,6 +536,10 @@ function summary(items, now) {
   const i = items[0];
   if (!i)
     return "No changes recorded yet";
+  const src = i.entry.source ? `${i.entry.source}: ` : "";
+  return src + summaryOf(i, now);
+}
+function summaryOf(i, now) {
   if (i.kind === "chg")
     return `${i.entry.from} → ${i.entry.to} · ${i.entry.why || "change"} · ${relative(i.entry.time, now)}`;
   if (i.result)
@@ -556,8 +561,10 @@ var historyCss = `
   .hl ol { list-style: none; margin: 0; padding: 0; }
   .ev { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
   .ev:first-child { border-top: 0; }
-  .ev .tm { font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
-  .ev .l1 { font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+  .ev .tm { grid-row: 1; font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .ev .l1 { grid-column: 2; font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+  .ev .src { grid-column: 2; font-size: 14px; line-height: 20px; font-weight: 700; }
+  .ev .src + .l1 { font-weight: 500; }
   .ev .l2, .ev .l3 { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
   .ev .l3 { color: var(--primary-text-color); }
   .st { font-weight: 600; } .st.not-applied { color: var(--error-color); } .st.waiting { color: var(--warning-color); }
@@ -579,12 +586,13 @@ function renderHistoryList(items, now, title) {
       html += `${lastDay ? "</ol>" : ""}<h3>${esc3(d)}</h3><ol>`;
       lastDay = d;
     }
+    const src = i.entry.source ? `<span class="src">${esc3(i.entry.source)}</span>` : "";
     if (i.kind === "chg") {
-      html += `<li class="ev"><span class="tm">${esc3(clock(i.entry.time))}</span><span class="l1">${esc3(`${i.entry.from} → ${i.entry.to}`)}</span><span class="l2">${esc3(i.entry.why || "change")}</span></li>`;
+      html += `<li class="ev"><span class="tm">${esc3(clock(i.entry.time))}</span>${src}<span class="l1">${esc3(`${i.entry.from} → ${i.entry.to}`)}</span><span class="l2">${esc3(i.entry.why || "change")}</span></li>`;
     } else {
       const c = i.entry;
       const res = i.result ? `<span class="l3">Result${i.result.time - c.time >= 1000 ? ` ${Math.round((i.result.time - c.time) / 1000)} s later` : ""}: ${esc3(`${i.result.from} → ${i.result.to}`)}</span>` : `<span class="l3"><span class="st ${i.status}">${esc3(STATUS[i.status])}</span></span>`;
-      html += `<li class="ev"><span class="tm">${esc3(clock(c.time))}</span><span class="l1">${esc3(`Command: ${c.req}`)}</span><span class="l2">${esc3([c.why, c.by].filter(Boolean).join(" · "))}</span>${res}</li>`;
+      html += `<li class="ev"><span class="tm">${esc3(clock(c.time))}</span>${src}<span class="l1">${esc3(`Command: ${c.req}`)}</span><span class="l2">${esc3([c.why, c.by].filter(Boolean).join(" · "))}</span>${res}</li>`;
     }
   }
   return `<div class="hl" aria-label="${esc3(title)}">${html}</ol></div>`;
@@ -711,52 +719,61 @@ class HomeGlassCard extends HTMLElement {
       releaseTabs(this);
     this.hiding = !!want;
   }
-  hist = [];
-  histState;
+  hist = {};
+  histState = [];
+  logsOf() {
+    const c = this.config;
+    return c.logs?.length ? c.logs : [{ entity: c.entity, label: "" }];
+  }
   timer;
   async loadHistory() {
     const c = this.config;
     const h = this._hass;
-    if (!h?.callWS || !c.entity)
+    if (!h?.callWS)
       return;
+    const ids = this.logsOf().map((l) => l.entity);
     const start = new Date(Date.now() - (c.hours ?? 240) * 3600000).toISOString();
     try {
       const r = await h.callWS({
         type: "history/history_during_period",
         start_time: start,
-        entity_ids: [c.entity],
+        entity_ids: ids,
         include_start_time_state: true,
         significant_changes_only: false,
         minimal_response: false,
         no_attributes: true
       });
-      this.hist = r[c.entity] ?? [];
+      this.hist = Object.fromEntries(ids.map((id) => [id, r[id] ?? []]));
     } catch {
-      this.hist = [];
+      this.hist = {};
     }
     this.mergeCurrent();
     this.renderHistory();
   }
   mergeCurrent() {
-    const s = this._hass?.states[this.config.entity];
-    if (!s)
-      return;
-    const t = Date.parse(s.last_changed ?? "") / 1000;
-    const last = this.hist[this.hist.length - 1];
-    if (!last || last.s !== s.state && Math.abs((last.lc ?? last.lu ?? 0) - t) > 0.5)
-      this.hist.push({ s: s.state, lc: t });
+    for (const { entity } of this.logsOf()) {
+      const s = this._hass?.states[entity];
+      if (!s)
+        continue;
+      const rows = this.hist[entity] ??= [];
+      const t = Date.parse(s.last_changed ?? "") / 1000;
+      const last = rows[rows.length - 1];
+      if (!last || last.s !== s.state && Math.abs((last.lc ?? last.lu ?? 0) - t) > 0.5)
+        rows.push({ s: s.state, lc: t });
+    }
   }
   renderHistory() {
     const c = this.config;
     const now = Date.now();
-    const items = pairEntries(parseEntries(this.hist), now);
+    const multi = !!c.logs?.length;
+    const items = pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), now);
     this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "History") : renderHistoryButton(items, now, c.name ?? "History", c.path ? "path:" + c.path : "")}`;
   }
   setConfig(config) {
     this.config = validate(config);
     this.syncTabs();
     if (this.config.layout === "history") {
-      this.histState = undefined;
+      this.histState = [];
       if (this.isConnected && this.timer == null)
         this.timer = window.setInterval(() => this.renderHistory(), 60000);
       if (this._hass)
@@ -777,9 +794,9 @@ class HomeGlassCard extends HTMLElement {
     if (!this.config || this.config.layout === "nav")
       return;
     if (this.config.layout === "history") {
-      const st = hass.states[this.config.entity];
-      if (st !== this.histState) {
-        this.histState = st;
+      const now = this.logsOf().map((l) => hass.states[l.entity]);
+      if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {
+        this.histState = now;
         this.loadHistory();
       }
       return;
