@@ -307,3 +307,45 @@ describe("bottom tab bar (layout: nav)", () => {
     expect(() => validate({ layout: "nav", tabs: [{ name: "x", path: "/x" }] })).toThrow();
   });
 });
+
+import { pairEntries, parseEntries, renderHistoryButton, renderHistoryList, summary } from "./history";
+
+describe("append-only purifier log (layout: history)", () => {
+  const T0 = Date.UTC(2026, 11, 2, 20, 0, 0) / 1000; // epoch seconds, as HA's history returns
+  const row = (s: object | string, t: number) => ({ s: typeof s === "string" ? s : JSON.stringify(s), lc: T0 + t });
+  const cmd = (req: string, why: string, t: number) => row({ t: "cmd", req, why, by: "Purifiers follow PM2.5", at: T0 + t }, t);
+  const chg = (from: string, to: string, why: string, t: number) => row({ t: "chg", from, to, why, at: T0 + t }, t);
+  const now = (T0 + 3600) * 1000;
+
+  test("skips anything that isn't a log entry (e.g. the helper's initial text)", () => {
+    expect(parseEntries([row("No change recorded yet", 0), chg("Auto · Low speed", "Auto · Medium speed", "Winix Auto (odor)", 10)])).toHaveLength(1);
+  });
+  test("a command is paired with the change observed after it; that change isn't listed twice", () => {
+    const items = pairEntries(parseEntries([cmd("Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", 100), chg("Auto · Low speed", "Manual · Turbo", "", 102)]), now);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "cmd", status: "applied" });
+    expect(summary(items, now)).toBe("Auto · Low speed → Manual · Turbo · PM2.5 32 µg/m³ ≥ EU limit 25 · 58 min ago");
+  });
+  test("a command with no observed change: waiting within 2 minutes, then not applied", () => {
+    const e = parseEntries([cmd("Turbo", "PM2.5 alert", 100)]);
+    expect(pairEntries(e, (T0 + 160) * 1000)[0]).toMatchObject({ status: "waiting" });
+    expect(pairEntries(e, (T0 + 300) * 1000)[0]).toMatchObject({ status: "not-applied" });
+    expect(summary(pairEntries(e, (T0 + 300) * 1000), (T0 + 300) * 1000)).toBe("⚠ Turbo not applied · 3 min ago");
+  });
+  test("a change long after a command is not its result; newest first", () => {
+    const items = pairEntries(parseEntries([cmd("Auto", "PM2.5 8 µg/m³ < 10", 0), chg("Auto · Low speed", "Auto · Medium speed", "Winix Auto (odor)", 900)]), now);
+    expect(items.map((i) => i.kind)).toEqual(["chg", "cmd"]);
+    expect(items[1]).toMatchObject({ status: "not-applied" });
+  });
+  test("presentation: the button and the list say the same thing; labels and status words are visible", () => {
+    const items = pairEntries(parseEntries([cmd("Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", 100), chg("Auto · Low speed", "Manual · Turbo", "", 102)]), now);
+    const btn = renderHistoryButton(items, now, "History", "path:/x");
+    expect(btn).toContain('data-go="path:/x"');
+    expect(btn).toContain("Auto · Low speed → Manual · Turbo");
+    const list = renderHistoryList(items, now, "Living Room purifier history");
+    expect(list).toContain("Command: Turbo");
+    expect(list).toContain("Result 2 s later: Auto · Low speed → Manual · Turbo");
+    expect(renderHistoryList(pairEntries(parseEntries([cmd("Turbo", "x", 0)]), now), now, "h")).toContain("⚠ not applied");
+    expect(renderHistoryList([], now, "h")).toContain("No changes recorded yet.");
+  });
+});

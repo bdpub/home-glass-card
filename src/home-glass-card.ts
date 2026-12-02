@@ -4,10 +4,12 @@
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
 import { chem, homeCss, renderHome, renderSheet, spoken } from "./home-layout";
 import { hideTabs, navCss, releaseTabs, renderNav } from "./nav";
+import { type RawState, historyCss, pairEntries, parseEntries, renderHistoryButton, renderHistoryList } from "./history";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 
 interface Hass {
   states: States;
+  callWS?: <T>(msg: Record<string, unknown>) => Promise<T>;
   themes?: { darkMode?: boolean };
   callService?: (domain: string, service: string, data?: Record<string, unknown>) => Promise<unknown>;
   connection?: {
@@ -149,9 +151,54 @@ class HomeGlassCard extends HTMLElement {
     this.hiding = !!want;
   }
 
+  // ---- layout: history (append-only log in a text helper) ----
+  private hist: RawState[] = [];
+  private histState?: unknown;
+  private timer?: number;
+  private async loadHistory() {
+    const c = this.config!;
+    const h = this._hass;
+    if (!h?.callWS || !c.entity) return;
+    const start = new Date(Date.now() - (c.hours ?? 240) * 3600e3).toISOString();
+    try {
+      const r = await h.callWS<Record<string, RawState[]>>({
+        type: "history/history_during_period", start_time: start, entity_ids: [c.entity],
+        include_start_time_state: true, significant_changes_only: false, minimal_response: false, no_attributes: true,
+      });
+      this.hist = r[c.entity] ?? [];
+    } catch {
+      this.hist = [];
+    }
+    this.mergeCurrent();
+    this.renderHistory();
+  }
+  /** The newest entry may not be in the recorder yet: append the live state if it's missing. */
+  private mergeCurrent() {
+    const s = this._hass?.states[this.config!.entity!];
+    if (!s) return;
+    const t = Date.parse((s as unknown as { last_changed?: string }).last_changed ?? "") / 1000;
+    const last = this.hist[this.hist.length - 1];
+    if (!last || (last.s !== s.state && Math.abs((last.lc ?? last.lu ?? 0) - t) > 0.5)) this.hist.push({ s: s.state, lc: t });
+  }
+  private renderHistory() {
+    const c = this.config!;
+    const now = Date.now();
+    const items = pairEntries(parseEntries(this.hist), now);
+    this.root.innerHTML = `<style>${historyCss}</style>${
+      c.mode === "list" ? renderHistoryList(items, now, c.name ?? "History") : renderHistoryButton(items, now, c.name ?? "History", c.path ? "path:" + c.path : "")
+    }`;
+  }
+
   setConfig(config: unknown) {
     this.config = validate(config);
     this.syncTabs();
+    if (this.config.layout === "history") {
+      this.histState = undefined;
+      if (this.isConnected && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
+      if (this._hass) void this.loadHistory();
+      else this.renderHistory();
+      return;
+    }
     if (this.config.layout === "nav") {
       this.renderNavBar();
       return;
@@ -163,6 +210,14 @@ class HomeGlassCard extends HTMLElement {
   set hass(hass: Hass) {
     this._hass = hass;
     if (!this.config || this.config.layout === "nav") return;
+    if (this.config.layout === "history") {
+      const st = hass.states[this.config.entity!];
+      if (st !== this.histState) {
+        this.histState = st;
+        void this.loadHistory();
+      }
+      return;
+    }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected) this.startForecast();
     const dark = !!hass.themes?.darkMode;
     // redraw only when one of our own entities (or the theme mode) changed
@@ -175,6 +230,8 @@ class HomeGlassCard extends HTMLElement {
 
   connectedCallback() {
     this.syncTabs();
+    // relative times and "waiting…" → "not applied" move with the clock
+    if (this.config?.layout === "history" && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
     window.addEventListener("location-changed", this.onLocation);
     window.addEventListener("popstate", this.onLocation);
     this.onLocation();
@@ -183,6 +240,10 @@ class HomeGlassCard extends HTMLElement {
 
   disconnectedCallback() {
     this.syncTabs();
+    if (this.timer != null) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
     window.removeEventListener("location-changed", this.onLocation);
     window.removeEventListener("popstate", this.onLocation);
     this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
@@ -233,6 +294,7 @@ class HomeGlassCard extends HTMLElement {
 
   getCardSize() {
     if (this.config?.layout === "nav") return 1;
+    if (this.config?.layout === "history") return this.config.mode === "list" ? 6 : 1;
     return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;
   }
 

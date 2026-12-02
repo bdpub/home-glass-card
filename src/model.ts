@@ -13,11 +13,17 @@ export interface RoomConfig {
 }
 
 export interface CardConfig {
-  layout?: "rooms" | "home" | "nav";
+  layout?: "rooms" | "home" | "nav" | "history";
   // nav layout only: the app's bottom tab bar (put it in each view's `footer.card`)
   tabs?: import("./nav").NavTab[];
   label?: string; // accessible name of the tab bar
   hide_tabs?: boolean; // hide HA's view tabs in the top row while the bar is on screen (default true); ☰ and ⋮ stay
+  // history layout only: an append-only log kept in a text helper (see history.ts)
+  entity?: string; // the helper, e.g. input_text.winix_living_room_log
+  mode?: "button" | "list"; // button: newest event + tap to `path`; list: the whole log
+  name?: string;
+  path?: string;
+  hours?: number; // how far back the list reads (default 240 = HA's 10-day recorder default)
   rooms: RoomConfig[];
   // home layout only
   status_path?: string; // where the Status head and "+N more" go (e.g. /air-quality)
@@ -105,6 +111,10 @@ export interface RoomView {
 
 export function validate(config: unknown): CardConfig {
   const c = config as Partial<CardConfig> | undefined;
+  if (c?.layout === "history") {
+    if (typeof c.entity !== "string" || !c.entity) throw new Error("home-glass-card: layout history needs `entity` (the log helper)");
+    return c as CardConfig;
+  }
   if (c?.layout === "nav") {
     if (!Array.isArray(c.tabs) || !c.tabs.length || c.tabs.some((t) => !t || typeof t.name !== "string" || typeof t.path !== "string" || typeof t.icon !== "string"))
       throw new Error("home-glass-card: layout nav needs `tabs`, each with name, icon and path");

@@ -90,6 +90,29 @@ The current tab is the longest match of `path` or `match` against the address. T
 centred bar. Hiding HA's tabs relies on HA's internal markup; if a future HA release changes it, the tabs simply
 show again.
 
+## `layout: history` — an append-only log in a text helper
+
+Each value written to the helper (an `input_text`, max 255) is one JSON entry; the helper's recorded history is the
+log (10 days with HA's default recorder). Entries hold **data only**, everything shown is derived here:
+
+```json
+{"t":"cmd","req":"Turbo","why":"PM2.5 32 µg/m³ ≥ EU limit 25","by":"Purifiers follow PM2.5","at":1796250000}
+{"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","why":"","at":1796250002}
+```
+
+A **command** (what was asked, why, by whom) is paired with the first **change** observed within 2 minutes after
+it (its result); without one it shows *waiting…*, then *⚠ not applied*. `mode: button` shows the newest event
+("Auto · Low speed → Manual · Turbo · PM2.5 32 µg/m³ ≥ EU limit 25 · 2 min ago") and navigates to `path`;
+`mode: list` shows the whole log by day, newest first. Writers only ever append; nothing is edited or merged.
+
+```yaml
+type: custom:home-glass-card
+layout: history
+mode: list            # or button (+ path)
+entity: input_text.winix_living_room_log
+name: Living Room purifier history
+```
+
 ## `layout: rooms` (default) — room detail
 
 Each room as a raised console module. Readings sit in recessed wells: the two that call for action

@@ -11,6 +11,11 @@ var PRIMARY = ["co2", "pm25"];
 var SECONDARY = ["temperature", "humidity", "voc"];
 function validate(config) {
   const c = config;
+  if (c?.layout === "history") {
+    if (typeof c.entity !== "string" || !c.entity)
+      throw new Error("home-glass-card: layout history needs `entity` (the log helper)");
+    return c;
+  }
   if (c?.layout === "nav") {
     if (!Array.isArray(c.tabs) || !c.tabs.length || c.tabs.some((t) => !t || typeof t.name !== "string" || typeof t.path !== "string" || typeof t.icon !== "string"))
       throw new Error("home-glass-card: layout nav needs `tabs`, each with name, icon and path");
@@ -464,6 +469,127 @@ function releaseTabs(el) {
   });
 }
 
+// src/history.ts
+function parseEntries(rows) {
+  const out = [];
+  for (const r of rows) {
+    const time = (r.lc ?? r.lu ?? 0) * 1000;
+    let v;
+    try {
+      v = JSON.parse(r.s);
+    } catch {
+      continue;
+    }
+    const str = (k) => typeof v[k] === "string" ? v[k] : "";
+    if (v.t === "cmd" && str("req"))
+      out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by") });
+    else if (v.t === "chg" && str("to"))
+      out.push({ kind: "chg", time, from: str("from"), to: str("to"), why: str("why") });
+  }
+  return out.sort((a, b) => a.time - b.time);
+}
+function pairEntries(entries, now, windowMs = 120000) {
+  const used = new Set;
+  const items = [];
+  for (const e of entries) {
+    if (e.kind !== "cmd")
+      continue;
+    const result = entries.find((c) => c.kind === "chg" && !used.has(c) && c.time >= e.time && c.time - e.time <= windowMs);
+    if (result)
+      used.add(result);
+    items.push({ kind: "cmd", entry: e, result, status: result ? "applied" : now - e.time > windowMs ? "not-applied" : "waiting" });
+  }
+  for (const e of entries)
+    if (e.kind === "chg" && !used.has(e))
+      items.push({ kind: "chg", entry: e });
+  const t = (i) => i.kind === "cmd" ? i.result?.time ?? i.entry.time : i.entry.time;
+  return items.sort((a, b) => t(b) - t(a));
+}
+var esc3 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+function relative(ms, now) {
+  const m = Math.round((now - ms) / 60000);
+  if (m < 1)
+    return "just now";
+  if (m < 60)
+    return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24)
+    return `${h} h ago`;
+  const d = Math.round(h / 24);
+  return d === 1 ? "yesterday" : `${d} days ago`;
+}
+var clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function day(ms, now) {
+  const d = new Date(ms);
+  const t = new Date(now);
+  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((midnight(t) - midnight(d)) / 86400000);
+  if (diff === 0)
+    return "Today";
+  if (diff === 1)
+    return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+}
+var STATUS = { applied: "applied", waiting: "waiting…", "not-applied": "⚠ not applied" };
+function summary(items, now) {
+  const i = items[0];
+  if (!i)
+    return "No changes recorded yet";
+  if (i.kind === "chg")
+    return `${i.entry.from} → ${i.entry.to} · ${i.entry.why || "change"} · ${relative(i.entry.time, now)}`;
+  if (i.result)
+    return `${i.result.from} → ${i.result.to} · ${i.entry.why} · ${relative(i.result.time, now)}`;
+  return i.status === "waiting" ? `${i.entry.req} requested · waiting… · ${relative(i.entry.time, now)}` : `⚠ ${i.entry.req} not applied · ${relative(i.entry.time, now)}`;
+}
+var historyCss = `
+  .hb { display: flex; align-items: center; gap: 12px; padding: 12px; min-height: 64px; width: 100%; box-sizing: border-box; border-radius: 12px;
+        background: var(--ha-card-background, var(--card-background-color)); color: var(--primary-text-color); font: inherit; text-align: left;
+        border: 0; cursor: pointer; }
+  .hb:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  .hb .ic { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+            background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); color: var(--secondary-text-color); --mdc-icon-size: 22px; }
+  .hb .tx { display: grid; min-width: 0; }
+  .hb .tn { font-size: 14px; line-height: 20px; font-weight: 600; }
+  .hb .ts { font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+  .hl { background: var(--ha-card-background, var(--card-background-color)); border-radius: 12px; padding: 4px 16px 12px; color: var(--primary-text-color); }
+  .hl h3 { font-size: 14px; line-height: 20px; font-weight: 700; margin: 12px 0 4px; color: var(--secondary-text-color); }
+  .hl ol { list-style: none; margin: 0; padding: 0; }
+  .ev { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
+  .ev:first-child { border-top: 0; }
+  .ev .tm { font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .ev .l1 { font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+  .ev .l2, .ev .l3 { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
+  .ev .l3 { color: var(--primary-text-color); }
+  .st { font-weight: 600; } .st.not-applied { color: var(--error-color); } .st.waiting { color: var(--warning-color); }
+  .empty { padding: 16px 0 4px; color: var(--secondary-text-color); }
+`;
+function renderHistoryButton(items, now, name, go) {
+  const text = summary(items, now);
+  return `<button class="hb" data-go="${esc3(go)}" aria-label="${esc3(`${name}: ${text}`)}"><span class="ic"><ha-icon icon="mdi:history"></ha-icon></span><span class="tx"><span class="tn">${esc3(name)}</span><span class="ts">${esc3(text)}</span></span></button>`;
+}
+function renderHistoryList(items, now, title) {
+  if (!items.length)
+    return `<div class="hl"><p class="empty">No changes recorded yet.</p></div>`;
+  let html = "";
+  let lastDay = "";
+  for (const i of items) {
+    const time = i.kind === "cmd" ? i.result?.time ?? i.entry.time : i.entry.time;
+    const d = day(time, now);
+    if (d !== lastDay) {
+      html += `${lastDay ? "</ol>" : ""}<h3>${esc3(d)}</h3><ol>`;
+      lastDay = d;
+    }
+    if (i.kind === "chg") {
+      html += `<li class="ev"><span class="tm">${esc3(clock(i.entry.time))}</span><span class="l1">${esc3(`${i.entry.from} → ${i.entry.to}`)}</span><span class="l2">${esc3(i.entry.why || "change")}</span></li>`;
+    } else {
+      const c = i.entry;
+      const res = i.result ? `<span class="l3">Result${i.result.time - c.time >= 1000 ? ` ${Math.round((i.result.time - c.time) / 1000)} s later` : ""}: ${esc3(`${i.result.from} → ${i.result.to}`)}</span>` : `<span class="l3"><span class="st ${i.status}">${esc3(STATUS[i.status])}</span></span>`;
+      html += `<li class="ev"><span class="tm">${esc3(clock(c.time))}</span><span class="l1">${esc3(`Command: ${c.req}`)}</span><span class="l2">${esc3([c.why, c.by].filter(Boolean).join(" · "))}</span>${res}</li>`;
+    }
+  }
+  return `<div class="hl" aria-label="${esc3(title)}">${html}</ol></div>`;
+}
+
 // src/home-glass-card.ts
 var css = `
   :host {
@@ -514,11 +640,11 @@ var css = `
     .room, .w { box-shadow: none; border: 1px solid currentColor; }
   }
 `;
-var esc3 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+var esc4 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var header = (h) => h.kind === "alert" ? `<span class="chip ${h.level}">${h.level === "warning" ? "Warning" : "Caution"}</span>` : h.kind === "offline" ? `<span class="chip offline">Sensor offline</span>` : `<span class="quiet">Air ${h.grade}</span>`;
 var well = (r) => {
   const lit = r.level === "caution" || r.level === "warning";
-  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc3(r.value)}</span>${r.unit ? `<span class="u">${esc3(r.unit)}</span>` : ""}</span></div></div>`;
+  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc4(r.value)}</span>${r.unit ? `<span class="u">${esc4(r.unit)}</span>` : ""}</span></div></div>`;
 };
 var row = (cls, rs) => rs.length ? `<div class="row ${cls}" style="--n:${rs.length}">${rs.map(well).join("")}</div>` : "";
 
@@ -585,9 +711,60 @@ class HomeGlassCard extends HTMLElement {
       releaseTabs(this);
     this.hiding = !!want;
   }
+  hist = [];
+  histState;
+  timer;
+  async loadHistory() {
+    const c = this.config;
+    const h = this._hass;
+    if (!h?.callWS || !c.entity)
+      return;
+    const start = new Date(Date.now() - (c.hours ?? 240) * 3600000).toISOString();
+    try {
+      const r = await h.callWS({
+        type: "history/history_during_period",
+        start_time: start,
+        entity_ids: [c.entity],
+        include_start_time_state: true,
+        significant_changes_only: false,
+        minimal_response: false,
+        no_attributes: true
+      });
+      this.hist = r[c.entity] ?? [];
+    } catch {
+      this.hist = [];
+    }
+    this.mergeCurrent();
+    this.renderHistory();
+  }
+  mergeCurrent() {
+    const s = this._hass?.states[this.config.entity];
+    if (!s)
+      return;
+    const t = Date.parse(s.last_changed ?? "") / 1000;
+    const last = this.hist[this.hist.length - 1];
+    if (!last || last.s !== s.state && Math.abs((last.lc ?? last.lu ?? 0) - t) > 0.5)
+      this.hist.push({ s: s.state, lc: t });
+  }
+  renderHistory() {
+    const c = this.config;
+    const now = Date.now();
+    const items = pairEntries(parseEntries(this.hist), now);
+    this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "History") : renderHistoryButton(items, now, c.name ?? "History", c.path ? "path:" + c.path : "")}`;
+  }
   setConfig(config) {
     this.config = validate(config);
     this.syncTabs();
+    if (this.config.layout === "history") {
+      this.histState = undefined;
+      if (this.isConnected && this.timer == null)
+        this.timer = window.setInterval(() => this.renderHistory(), 60000);
+      if (this._hass)
+        this.loadHistory();
+      else
+        this.renderHistory();
+      return;
+    }
     if (this.config.layout === "nav") {
       this.renderNavBar();
       return;
@@ -599,6 +776,14 @@ class HomeGlassCard extends HTMLElement {
     this._hass = hass;
     if (!this.config || this.config.layout === "nav")
       return;
+    if (this.config.layout === "history") {
+      const st = hass.states[this.config.entity];
+      if (st !== this.histState) {
+        this.histState = st;
+        this.loadHistory();
+      }
+      return;
+    }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected)
       this.startForecast();
     const dark = !!hass.themes?.darkMode;
@@ -611,6 +796,8 @@ class HomeGlassCard extends HTMLElement {
   }
   connectedCallback() {
     this.syncTabs();
+    if (this.config?.layout === "history" && this.timer == null)
+      this.timer = window.setInterval(() => this.renderHistory(), 60000);
     window.addEventListener("location-changed", this.onLocation);
     window.addEventListener("popstate", this.onLocation);
     this.onLocation();
@@ -619,6 +806,10 @@ class HomeGlassCard extends HTMLElement {
   }
   disconnectedCallback() {
     this.syncTabs();
+    if (this.timer != null) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
     window.removeEventListener("location-changed", this.onLocation);
     window.removeEventListener("popstate", this.onLocation);
     this.root.querySelector("dialog.sheet")?.close();
@@ -649,11 +840,13 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     const rooms = view(config, hass.states);
-    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc3(spoken(r.label))}"><div class="hd"><span class="nm">${esc3(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
+    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc4(spoken(r.label))}"><div class="hd"><span class="nm">${esc4(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
   }
   getCardSize() {
     if (this.config?.layout === "nav")
       return 1;
+    if (this.config?.layout === "history")
+      return this.config.mode === "list" ? 6 : 1;
     return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;
   }
   getGridOptions() {
