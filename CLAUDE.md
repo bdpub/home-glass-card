@@ -1,8 +1,9 @@
 # home-glass-card: working notes for Claude
 
 A Home Assistant dashboard card (TypeScript, no framework). Build: `bun run build` → `dist/home-glass-card.js`.
-Tests: `bun test` (they must pass before a release). Release: bump `package.json`, tag `vX.Y.Z`, `gh release create
-vX.Y.Z dist/home-glass-card.js`. Public repo: no personal data (names, places, addresses) in code, tests or docs.
+Tests: `bun test` (they must pass before any release). Releases follow the shared release flow (betas while
+iterating: bump `package.json` to `X.Y.Z-beta.N`, tag `vX.Y.Z-beta.N`, `gh release create vX.Y.Z-beta.N
+dist/home-glass-card.js --prerelease`; the official `vX.Y.Z` when the owner says a batch is right). Public repo: no personal data (names, places, addresses) in code, tests or docs.
 
 ## Design principles
 Shared by all of the owner's projects; one source, imported here (read before any UI change):
