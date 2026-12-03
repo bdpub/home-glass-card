@@ -163,6 +163,10 @@ name: Activity log
 path: /my-home/activity?room=living-room
 ```
 
+On the Home layout, `system: [{name, entity, caution, warning, unit, note}]` watches numbers about Home Assistant
+itself (e.g. storage wear): nothing is shown until one reaches `caution`; then a separate "Home Assistant" panel
+(never under "Air") says Caution or Warning, the name, the value and the note.
+
 On the Home layout, `activity: {logs, show: problems, problems_path, problem_hours}` draws the Activity button only
 while a problem is unresolved (a command not applied, a device offline; default within 24 h).
 
