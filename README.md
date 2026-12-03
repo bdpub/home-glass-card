@@ -103,8 +103,10 @@ log (10 days with HA's default recorder). Entries hold **data only**, everything
 ```json
 {"t":"cmd","req":"Turbo","why":"PM2.5 32 µg/m³ ≥ EU limit 25","by":"Purifiers follow PM2.5","at":1796250000}
 {"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","why":"","at":1796250002}
+{"t":"plan","req":"Turbo","why":"PM2.5 105 µg/m³ ≥ 37.5","by":"Air control (shadow)","at":1796250010}
 ```
 
+A **plan** is what a controller *would* do (e.g. one running in shadow mode): listed as "Plan: …", never paired.
 A **command** (what was asked, why, by whom) is paired with the first **change** observed within 2 minutes after
 it (its result); without one it shows *waiting…*, then *⚠ not applied*. `mode: button` shows the newest event
 ("Auto · Low speed → Manual · Turbo · PM2.5 32 µg/m³ ≥ EU limit 25 · 2 min ago") and navigates to `path`;

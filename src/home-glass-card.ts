@@ -169,7 +169,7 @@ class HomeGlassCard extends HTMLElement {
   private activityHtml(): string {
     const a = this.config?.activity;
     if (!a?.logs?.length) return "";
-    return renderHistoryButton(this.historyItems(), Date.now(), a.name ?? "Activity", a.path ? "path:" + a.path : "");
+    return renderHistoryButton(this.historyItems(), Date.now(), a.name ?? "Activity log", a.path ? "path:" + a.path : "");
   }
   private timer?: number;
   private async loadHistory() {
@@ -210,7 +210,7 @@ class HomeGlassCard extends HTMLElement {
     const now = Date.now();
     const items = this.historyItems();
     this.root.innerHTML = `<style>${historyCss}</style>${
-      c.mode === "list" ? renderHistoryList(items, now, c.name ?? "History") : renderHistoryButton(items, now, c.name ?? "History", c.path ? "path:" + c.path : "")
+      c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log") : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "")
     }`;
   }
 

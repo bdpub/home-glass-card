@@ -5,6 +5,8 @@
 // Entry kinds (keys kept short to fit a 255-char input_text):
 //   command: {"t":"cmd","req":"Turbo","why":"PM2.5 32 µg/m³ ≥ EU limit 25","by":"Purifiers follow PM2.5","at":…}
 //   change:  {"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","why":"Winix Auto (odor)","at":…}
+//   plan:    {"t":"plan","req":"Turbo","why":"PM2.5 105 µg/m³ ≥ 37.5","by":"Air control (shadow)","at":…}
+//            (what a controller WOULD do; nothing was sent, so it is never paired with a change)
 // "at" (epoch seconds) only makes consecutive identical entries distinct; the event time is the recorded time.
 
 export interface RawState {
@@ -16,14 +18,16 @@ export interface RawState {
 // `source` (e.g. "Living Room purifier") is presentation context added when several logs are merged; not stored.
 export type Entry =
   | { kind: "cmd"; time: number; req: string; why: string; by: string; source?: string }
-  | { kind: "chg"; time: number; from: string; to: string; why: string; source?: string };
+  | { kind: "chg"; time: number; from: string; to: string; why: string; source?: string }
+  | { kind: "plan"; time: number; req: string; why: string; by: string; source?: string };
 
 export type Status = "applied" | "waiting" | "not-applied";
 
 /** A command with its observed result (if any), or a change no command explains. */
 export type Item =
   | { kind: "cmd"; entry: Extract<Entry, { kind: "cmd" }>; status: Status; result?: Extract<Entry, { kind: "chg" }> }
-  | { kind: "chg"; entry: Extract<Entry, { kind: "chg" }> };
+  | { kind: "chg"; entry: Extract<Entry, { kind: "chg" }> }
+  | { kind: "plan"; entry: Extract<Entry, { kind: "plan" }> };
 
 /** Parse recorded helper values into entries (oldest first); anything that isn't one of ours is skipped. */
 export function parseEntries(rows: RawState[], source?: string): Entry[] {
@@ -39,6 +43,7 @@ export function parseEntries(rows: RawState[], source?: string): Entry[] {
     const str = (k: string) => (typeof v[k] === "string" ? (v[k] as string) : "");
     if (v.t === "cmd" && str("req")) out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), source });
     else if (v.t === "chg" && str("to")) out.push({ kind: "chg", time, from: str("from"), to: str("to"), why: str("why"), source });
+    else if (v.t === "plan" && str("req")) out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), source });
   }
   return out.sort((a, b) => a.time - b.time);
 }
@@ -60,6 +65,7 @@ export function pairEntries(entries: Entry[], now: number, windowMs = 120_000): 
     items.push({ kind: "cmd", entry: e, result, status: result ? "applied" : now - e.time > windowMs ? "not-applied" : "waiting" });
   }
   for (const e of entries) if (e.kind === "chg" && !used.has(e)) items.push({ kind: "chg", entry: e });
+  for (const e of entries) if (e.kind === "plan") items.push({ kind: "plan", entry: e });
   const t = (i: Item) => (i.kind === "cmd" ? (i.result?.time ?? i.entry.time) : i.entry.time);
   return items.sort((a, b) => t(b) - t(a));
 }
@@ -99,6 +105,7 @@ export function summary(items: Item[], now: number): string {
   return src + summaryOf(i, now);
 }
 function summaryOf(i: Item, now: number): string {
+  if (i.kind === "plan") return `Plan: ${i.entry.req} · ${i.entry.why} · ${relative(i.entry.time, now)}`;
   if (i.kind === "chg") return `${i.entry.from} → ${i.entry.to} · ${i.entry.why || "change"} · ${relative(i.entry.time, now)}`;
   if (i.result) return `${i.result.from} → ${i.result.to} · ${i.entry.why} · ${relative(i.result.time, now)}`;
   return i.status === "waiting" ? `${i.entry.req} requested · waiting… · ${relative(i.entry.time, now)}` : `⚠ ${i.entry.req} not applied · ${relative(i.entry.time, now)}`;
@@ -126,10 +133,11 @@ export const historyCss = `
   .ev .l2, .ev .l3 { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
   .ev .l3 { color: var(--primary-text-color); }
   .st { font-weight: 600; } .st.not-applied { color: var(--error-color); } .st.waiting { color: var(--warning-color); }
+  .ev.plan .l1 { font-weight: 500; font-style: italic; }
   .empty { padding: 16px 0 4px; color: var(--secondary-text-color); }
 `;
 
-/** The History button: name + the newest event. */
+/** The activity log button: name + the newest event. */
 export function renderHistoryButton(items: Item[], now: number, name: string, go: string): string {
   const text = summary(items, now);
   return `<button class="hb" data-go="${esc(go)}" aria-label="${esc(`${name}: ${text}`)}"><span class="ic"><ha-icon icon="mdi:history"></ha-icon></span><span class="tx"><span class="tn">${esc(
@@ -150,7 +158,12 @@ export function renderHistoryList(items: Item[], now: number, title: string): st
       lastDay = d;
     }
     const src = i.entry.source ? `<span class="src">${esc(i.entry.source)}</span>` : "";
-    if (i.kind === "chg") {
+    if (i.kind === "plan") {
+      const p = i.entry;
+      html += `<li class="ev plan"><span class="tm">${esc(clock(p.time))}</span>${src}<span class="l1">${esc(`Plan: ${p.req}`)}</span><span class="l2">${esc(
+        [p.why, p.by].filter(Boolean).join(" · "),
+      )}</span></li>`;
+    } else if (i.kind === "chg") {
       html += `<li class="ev"><span class="tm">${esc(clock(i.entry.time))}</span>${src}<span class="l1">${esc(`${i.entry.from} → ${i.entry.to}`)}</span><span class="l2">${esc(
         i.entry.why || "change",
       )}</span></li>`;

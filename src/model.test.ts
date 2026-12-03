@@ -379,3 +379,21 @@ describe("Home: Activity button above Weather", () => {
     expect(renderHome(homeView(validate(home), hs), validate(home))).not.toContain('class="hb"');
   });
 });
+
+describe("plan entries (a controller's shadow decisions)", () => {
+  const T0 = Date.UTC(2026, 11, 2, 20, 0, 0) / 1000;
+  const row = (o: object, t: number) => ({ s: JSON.stringify(o), lc: T0 + t });
+  const now = (T0 + 600) * 1000;
+  test("listed as plans, never paired with a change, labelled with who planned it", () => {
+    const e = parseEntries([
+      row({ t: "plan", req: "Turbo", why: "PM2.5 105 µg/m³ ≥ 37.5", by: "Air control (shadow)" }, 100),
+      row({ t: "chg", from: "Auto · Low speed", to: "Auto · Medium speed", why: "Winix Auto (odor)" }, 102),
+    ]);
+    const items = pairEntries(e, now);
+    expect(items.map((i) => i.kind)).toEqual(["chg", "plan"]);
+    const list = renderHistoryList(items, now, "Activity log");
+    expect(list).toContain("Plan: Turbo");
+    expect(list).toContain("PM2.5 105 µg/m³ ≥ 37.5 · Air control (shadow)");
+    expect(summary(pairEntries(e.slice(0, 1), now), now)).toBe("Plan: Turbo · PM2.5 105 µg/m³ ≥ 37.5 · 8 min ago");
+  });
+});

@@ -488,6 +488,8 @@ function parseEntries(rows, source) {
       out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), source });
     else if (v.t === "chg" && str("to"))
       out.push({ kind: "chg", time, from: str("from"), to: str("to"), why: str("why"), source });
+    else if (v.t === "plan" && str("req"))
+      out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), source });
   }
   return out.sort((a, b) => a.time - b.time);
 }
@@ -505,6 +507,9 @@ function pairEntries(entries, now, windowMs = 120000) {
   for (const e of entries)
     if (e.kind === "chg" && !used.has(e))
       items.push({ kind: "chg", entry: e });
+  for (const e of entries)
+    if (e.kind === "plan")
+      items.push({ kind: "plan", entry: e });
   const t = (i) => i.kind === "cmd" ? i.result?.time ?? i.entry.time : i.entry.time;
   return items.sort((a, b) => t(b) - t(a));
 }
@@ -542,6 +547,8 @@ function summary(items, now) {
   return src + summaryOf(i, now);
 }
 function summaryOf(i, now) {
+  if (i.kind === "plan")
+    return `Plan: ${i.entry.req} · ${i.entry.why} · ${relative(i.entry.time, now)}`;
   if (i.kind === "chg")
     return `${i.entry.from} → ${i.entry.to} · ${i.entry.why || "change"} · ${relative(i.entry.time, now)}`;
   if (i.result)
@@ -570,6 +577,7 @@ var historyCss = `
   .ev .l2, .ev .l3 { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
   .ev .l3 { color: var(--primary-text-color); }
   .st { font-weight: 600; } .st.not-applied { color: var(--error-color); } .st.waiting { color: var(--warning-color); }
+  .ev.plan .l1 { font-weight: 500; font-style: italic; }
   .empty { padding: 16px 0 4px; color: var(--secondary-text-color); }
 `;
 function renderHistoryButton(items, now, name, go) {
@@ -589,7 +597,10 @@ function renderHistoryList(items, now, title) {
       lastDay = d;
     }
     const src = i.entry.source ? `<span class="src">${esc3(i.entry.source)}</span>` : "";
-    if (i.kind === "chg") {
+    if (i.kind === "plan") {
+      const p = i.entry;
+      html += `<li class="ev plan"><span class="tm">${esc3(clock(p.time))}</span>${src}<span class="l1">${esc3(`Plan: ${p.req}`)}</span><span class="l2">${esc3([p.why, p.by].filter(Boolean).join(" · "))}</span></li>`;
+    } else if (i.kind === "chg") {
       html += `<li class="ev"><span class="tm">${esc3(clock(i.entry.time))}</span>${src}<span class="l1">${esc3(`${i.entry.from} → ${i.entry.to}`)}</span><span class="l2">${esc3(i.entry.why || "change")}</span></li>`;
     } else {
       const c = i.entry;
@@ -738,7 +749,7 @@ class HomeGlassCard extends HTMLElement {
     const a = this.config?.activity;
     if (!a?.logs?.length)
       return "";
-    return renderHistoryButton(this.historyItems(), Date.now(), a.name ?? "Activity", a.path ? "path:" + a.path : "");
+    return renderHistoryButton(this.historyItems(), Date.now(), a.name ?? "Activity log", a.path ? "path:" + a.path : "");
   }
   timer;
   async loadHistory() {
@@ -786,7 +797,7 @@ class HomeGlassCard extends HTMLElement {
     }
     const now = Date.now();
     const items = this.historyItems();
-    this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "History") : renderHistoryButton(items, now, c.name ?? "History", c.path ? "path:" + c.path : "")}`;
+    this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log") : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "")}`;
   }
   setConfig(config) {
     this.config = validate(config);
