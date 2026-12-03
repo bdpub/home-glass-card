@@ -4,10 +4,12 @@ import { type Item, describe, historyCss, isProblem, renderRows } from "./histor
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export type Show = "all" | "problems" | "changes" | "commands" | "plans";
+export type Show = "all" | "problems" | "lights" | "purifiers" | "changes" | "commands" | "plans";
 export const SHOW: [Show, string][] = [
   ["all", "Everything"],
   ["problems", "Problems"],
+  ["lights", "Lights"],
+  ["purifiers", "Purifiers"],
   ["changes", "Changes"],
   ["commands", "Commands"],
   ["plans", "Plans"],
@@ -37,15 +39,26 @@ export function filterQuery(f: Filter): string {
 }
 export const isFiltered = (f: Filter) => !!(f.room || f.show !== "all" || f.q);
 
-export function matches(i: Item, f: Filter, roomOf: (i: Item) => string): boolean {
+/** Where an item happened and on what: from the log it came from (config), not from the entry. */
+export interface Meta {
+  room: string;
+  device: string; // shown in rows when set (e.g. "Front door"); "" when the room says it all
+  type: string; // "light", "purifier", …
+}
+export type MetaOf = (i: Item) => Meta;
+
+export function matches(i: Item, f: Filter, metaOf: MetaOf): boolean {
   const r = describe(i);
-  if (f.room && slug(roomOf(i)) !== f.room) return false;
+  const m = metaOf(i);
+  if (f.room && slug(m.room) !== f.room) return false;
   if (f.show === "problems" && !isProblem(i, r)) return false;
+  if (f.show === "lights" && m.type !== "light") return false;
+  if (f.show === "purifiers" && m.type !== "purifier") return false;
   if (f.show === "changes" && i.kind !== "chg") return false;
   if (f.show === "commands" && i.kind !== "cmd") return false;
   if (f.show === "plans" && i.kind !== "plan") return false;
   if (f.q) {
-    const hay = [roomOf(i), r.flag, r.what, r.cause.text, r.by, r.note].join(" ").toLowerCase();
+    const hay = [m.room, m.device, m.type, r.flag, r.what, r.cause.text, r.by, r.note].join(" ").toLowerCase();
     if (!f.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
   }
   return true;
@@ -100,8 +113,8 @@ export function renderControls(f: Filter, rooms: string[]): string {
 }
 
 /** The count line ("4 events · Clear filters", only when filtered) and the rows; room left out when one room is picked. */
-export function renderResults(all: Item[], now: number, f: Filter, rooms: string[], roomOf: (i: Item) => string, days = 10): string {
-  const items = all.filter((i) => matches(i, f, roomOf));
+export function renderResults(all: Item[], now: number, f: Filter, rooms: string[], metaOf: MetaOf, days = 10): string {
+  const items = all.filter((i) => matches(i, f, metaOf));
   const filtered = isFiltered(f);
   const res = `<div class="res" role="status"${filtered && items.length ? "" : " hidden"}><span>${items.length} ${items.length === 1 ? "event" : "events"}</span><button data-f="clear">Clear filters</button></div>`;
   if (!items.length) {
@@ -111,5 +124,10 @@ export function renderResults(all: Item[], now: number, f: Filter, rooms: string
     const head = `No ${what}${roomName ? ` in ${roomName}` : ""}${f.q ? ` matching “${f.q}”` : ""}`;
     return `${res}<div class="hl"><p class="none" role="status"><b>${esc(head)}</b>in the last ${days} days.${filtered ? `<br><button data-f="clear">Clear filters</button>` : ""}</p></div>`;
   }
-  return res + renderRows(items, now, (i) => (f.room ? "" : roomOf(i)), "Activity");
+  // where: the room (left out when one room is picked), then the device when the room alone doesn't say it
+  const where = (i: Item) => {
+    const m = metaOf(i);
+    return [f.room ? "" : m.room, m.device].filter(Boolean).join(" · ");
+  };
+  return res + renderRows(items, now, where, "Activity");
 }

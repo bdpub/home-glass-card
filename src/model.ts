@@ -44,8 +44,10 @@ export interface CardConfig {
 /** One append-only log. `room` names where it is (filter key and row text); `label` is used when there's no room. */
 export interface LogConfig {
   entity: string;
-  label: string;
+  label: string; // unique per log
   room?: string;
+  device?: string; // shown in rows next to the room, e.g. "Front door" (a room with several lights)
+  type?: string; // what kind of device: "light", "purifier" (the Show menu filters on it)
 }
 
 export interface ActionConfig {

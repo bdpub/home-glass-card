@@ -744,6 +744,8 @@ var esc4 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var SHOW = [
   ["all", "Everything"],
   ["problems", "Problems"],
+  ["lights", "Lights"],
+  ["purifiers", "Purifiers"],
   ["changes", "Changes"],
   ["commands", "Commands"],
   ["plans", "Plans"]
@@ -766,11 +768,16 @@ function filterQuery(f) {
   return s ? "?" + s : "";
 }
 var isFiltered = (f) => !!(f.room || f.show !== "all" || f.q);
-function matches(i, f, roomOf) {
+function matches(i, f, metaOf) {
   const r = describe(i);
-  if (f.room && slug(roomOf(i)) !== f.room)
+  const m = metaOf(i);
+  if (f.room && slug(m.room) !== f.room)
     return false;
   if (f.show === "problems" && !isProblem(i, r))
+    return false;
+  if (f.show === "lights" && m.type !== "light")
+    return false;
+  if (f.show === "purifiers" && m.type !== "purifier")
     return false;
   if (f.show === "changes" && i.kind !== "chg")
     return false;
@@ -779,7 +786,7 @@ function matches(i, f, roomOf) {
   if (f.show === "plans" && i.kind !== "plan")
     return false;
   if (f.q) {
-    const hay = [roomOf(i), r.flag, r.what, r.cause.text, r.by, r.note].join(" ").toLowerCase();
+    const hay = [m.room, m.device, m.type, r.flag, r.what, r.cause.text, r.by, r.note].join(" ").toLowerCase();
     if (!f.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w)))
       return false;
   }
@@ -818,8 +825,8 @@ function renderControls(f, rooms) {
   const sel = (key, label, opts, cur, shown, set) => `<label class="pb${set ? " set" : ""}"><span class="pl">${label}</span><span class="pv">${esc4(shown)}</span><ha-icon icon="mdi:chevron-down"></ha-icon><select data-f="${key}" aria-label="${label}">${opts.map(([v, t]) => `<option value="${esc4(v)}"${v === cur ? " selected" : ""}>${esc4(t)}</option>`).join("")}</select></label>`;
   return `<div class="flt" role="search"><label class="srch"><ha-icon icon="mdi:magnify"></ha-icon><input type="search" placeholder="Search" aria-label="Search activity" enterkeyhint="search" autocomplete="off" value="${esc4(f.q)}" data-f="q"></label><div class="pick">${sel("room", "Room", [["", "All rooms"], ...rooms.map((r) => [slug(r), r])], f.room, roomName || "All rooms", !!f.room)}${sel("show", "Show", SHOW, f.show, showName, f.show !== "all")}</div></div>`;
 }
-function renderResults(all, now, f, rooms, roomOf, days = 10) {
-  const items = all.filter((i) => matches(i, f, roomOf));
+function renderResults(all, now, f, rooms, metaOf, days = 10) {
+  const items = all.filter((i) => matches(i, f, metaOf));
   const filtered = isFiltered(f);
   const res = `<div class="res" role="status"${filtered && items.length ? "" : " hidden"}><span>${items.length} ${items.length === 1 ? "event" : "events"}</span><button data-f="clear">Clear filters</button></div>`;
   if (!items.length) {
@@ -829,7 +836,11 @@ function renderResults(all, now, f, rooms, roomOf, days = 10) {
     const head = `No ${what}${roomName ? ` in ${roomName}` : ""}${f.q ? ` matching “${f.q}”` : ""}`;
     return `${res}<div class="hl"><p class="none" role="status"><b>${esc4(head)}</b>in the last ${days} days.${filtered ? `<br><button data-f="clear">Clear filters</button>` : ""}</p></div>`;
   }
-  return res + renderRows(items, now, (i) => f.room ? "" : roomOf(i), "Activity");
+  const where = (i) => {
+    const m = metaOf(i);
+    return [f.room ? "" : m.room, m.device].filter(Boolean).join(" · ");
+  };
+  return res + renderRows(items, now, where, "Activity");
 }
 
 // src/home-glass-card.ts
@@ -959,12 +970,14 @@ class HomeGlassCard extends HTMLElement {
     this.renderLog(redrawControls);
   }
   rooms() {
-    return [...new Set(this.logsOf().map((l) => l.room ?? l.label))];
+    return [...new Set(this.logsOf().map((l) => l.room ?? l.label))].sort((a, b) => a.localeCompare(b));
   }
   renderLog(redrawControls) {
     const c = this.config;
     const out = this.root.querySelector(".out");
-    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), (i) => i.entry.source ?? "", Math.round((c.hours ?? 240) / 24));
+    const meta = new Map(this.logsOf().map((l) => [l.label, { room: l.room ?? l.label, device: l.device ?? "", type: l.type ?? "" }]));
+    const none = { room: "", device: "", type: "" };
+    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), (i) => meta.get(i.entry.source ?? "") ?? none, Math.round((c.hours ?? 240) / 24));
     if (!out || redrawControls) {
       const focused = this.root.activeElement;
       const key = focused?.dataset?.f;
@@ -1017,7 +1030,7 @@ class HomeGlassCard extends HTMLElement {
   historyItems() {
     const c = this.config;
     const multi = c.layout === "home" || !!c.logs?.length;
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.room ?? l.label : undefined)), Date.now());
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), Date.now());
   }
   activityHtml() {
     const a = this.config?.activity;

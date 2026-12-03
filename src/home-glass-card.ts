@@ -5,7 +5,7 @@
 import { chem, homeCss, renderHome, renderSheet, spoken } from "./home-layout";
 import { hideTabs, navCss, releaseTabs, renderNav } from "./nav";
 import { type Item, type RawState, type StatusText, historyCss, openProblem, pairEntries, parseEntries, renderHistoryButton, renderHistoryList, setMe } from "./history";
-import { type Filter, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
+import { type Filter, type Meta, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 
 interface Hass {
@@ -162,12 +162,14 @@ class HomeGlassCard extends HTMLElement {
     this.renderLog(redrawControls);
   }
   private rooms(): string[] {
-    return [...new Set(this.logsOf().map((l) => l.room ?? l.label))];
+    return [...new Set(this.logsOf().map((l) => l.room ?? l.label))].sort((a, b) => a.localeCompare(b));
   }
   private renderLog(redrawControls: boolean) {
     const c = this.config!;
     const out = this.root.querySelector(".out");
-    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), (i: Item) => i.entry.source ?? "", Math.round((c.hours ?? 240) / 24));
+    const meta = new Map<string, Meta>(this.logsOf().map((l) => [l.label, { room: l.room ?? l.label, device: l.device ?? "", type: l.type ?? "" }]));
+    const none: Meta = { room: "", device: "", type: "" };
+    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), (i: Item) => meta.get(i.entry.source ?? "") ?? none, Math.round((c.hours ?? 240) / 24));
     if (!out || redrawControls) {
       const focused = this.root.activeElement as HTMLElement | null;
       const key = focused?.dataset?.f;
@@ -221,7 +223,8 @@ class HomeGlassCard extends HTMLElement {
     const c = this.config!;
     // merging several logs is presentation: each keeps its own entries; the label says where an event happened
     const multi = c.layout === "home" || !!c.logs?.length;
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? (l.room ?? l.label) : undefined)), Date.now());
+    // the source is the log's label (unique); log mode maps it to room / device / type, merged lists shorten it
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), Date.now());
   }
   /** Home layout: the Activity button (newest event across the activity logs). */
   private activityHtml(): string {

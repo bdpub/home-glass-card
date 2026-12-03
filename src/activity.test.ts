@@ -14,7 +14,7 @@ const items = pairEntries(
   ],
   now,
 );
-const roomOf = (i: (typeof items)[number]) => i.entry.source ?? "";
+const roomOf = (i: (typeof items)[number]) => ({ room: i.entry.source ?? "", device: "", type: "purifier" });
 const pick = (q: string) => items.filter((i) => matches(i, parseFilter(q), roomOf)).map((i) => i.kind);
 
 test("filters: URL round trip, defaults omitted, junk ignored", () => {
@@ -64,4 +64,25 @@ test("Home shows a problem only while it is unresolved", () => {
   expect(openProblem(pairEntries(failed, n), n)?.kind).toBe("cmd");
   expect(openProblem(pairEntries([...failed, ...ok], n), n)).toBeUndefined();
   expect(openProblem(pairEntries(failed, n + 25 * 3600e3), n + 25 * 3600e3)).toBeUndefined(); // older than 24 h
+});
+
+test("lights: Show filters by device type; rows name the device next to the room", () => {
+  const T = 1_800_000_000;
+  const n = (T + 600) * 1000;
+  const lights = pairEntries(
+    [
+      ...parseEntries([{ s: JSON.stringify({ t: "chg", from: "Off", to: "100%", why: "Scene Concentrate · outside Home Assistant (Hue app, Apple Home or Siri)" }), lc: T }], "Front door light"),
+      ...parseEntries([{ s: JSON.stringify({ t: "chg", from: "Auto · Low speed", to: "Auto · Sleep speed", why: "Winix Auto (odor)" }), lc: T + 5 }], "Living Room purifier"),
+    ],
+    n,
+  );
+  const meta = (i: (typeof lights)[number]) =>
+    i.entry.source === "Front door light" ? { room: "Hallway", device: "Front door", type: "light" } : { room: "Living Room", device: "", type: "purifier" };
+  expect(lights.filter((i) => matches(i, parseFilter("?show=lights"), meta)).map((i) => i.entry.source)).toEqual(["Front door light"]);
+  expect(lights.filter((i) => matches(i, parseFilter("?show=purifiers"), meta)).map((i) => i.entry.source)).toEqual(["Living Room purifier"]);
+  expect(lights.filter((i) => matches(i, parseFilter("?q=front%20door"), meta))).toHaveLength(1);
+  const html = renderResults(lights, n, parseFilter(""), ["Hallway", "Living Room"], meta);
+  expect(html).toContain('<span class="what">Turned on · 100%</span>');
+  expect(html).toContain('<span class="rm">Hallway · Front door</span> · Scene Concentrate · outside Home Assistant');
+  expect(renderResults(lights, n, parseFilter("?room=hallway"), ["Hallway"], meta)).toContain('<span class="rm">Front door</span>');
 });

@@ -114,15 +114,16 @@ Rows say only what changed ("Low → Sleep speed", "Auto → Manual", "Went offl
 line, then who asked · the result. Clock times in lists, "2 min ago" on buttons; labels, never colour alone.
 
 - `mode: log` — the house-wide log: a search field and two labelled menus (**Room**, **Show**: Everything, Problems,
-  Changes, Commands, Plans). Filters live in the URL (`?room=living-room&show=problems&q=turbo`), so other cards can
+  Lights, Purifiers, Changes, Commands, Plans). Filters live in the URL (`?room=living-room&show=problems&q=turbo`), so other cards can
   link to it already filtered; tapping the current tab in the nav bar clears them.
 - `mode: button` — the newest event; tap goes to `path`. With `status` (an entity) it becomes that device's Status
   tile: the current state (`status_content`, like a tile's `state_content`), then why it is so and since when;
   without `path` it is a plain display, not a button.
 - `mode: list` — one log (or several merged) by day, newest first.
 
-Several logs: give `logs` instead of `entity`; each has a `label` and optionally a `room` (the filter key and the
-text shown in rows). Merging is presentation only, and a command pairs only with a change from the same log.
+Several logs: give `logs` instead of `entity`; each has a unique `label` and optionally a `room` (the filter key and
+the text shown in rows), a `device` (shown next to the room, e.g. "Front door" in a hallway with two lights) and a
+`type` (`light`, `purifier`: the Show menu's Lights / Purifiers filter on it). Merging is presentation only, and a command pairs only with a change from the same log.
 
 ```yaml
 type: custom:home-glass-card
