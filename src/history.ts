@@ -232,7 +232,7 @@ const WHY: Record<string, string> = {
   odor: "Smell in a dark room",
   odor_clear: "Smell cleared",
 };
-const BY: Record<string, string> = { pm25_auto: "Purifiers follow PM2.5", air_control: "Air control" };
+const BY: Record<string, string> = { pm25_auto: "Purifier speed", air_control: "Air control" }; // pm25_auto: the automation "Purifier speed" (named "Purifiers follow PM2.5" until 2026-12-02)
 const num = (x: unknown) => (typeof x === "number" ? (Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10)) : "");
 
 /** What was asked: "Turbo", "Turn on · Auto", "Notify: Very high (critical, everyone)"; older entries as written. */
@@ -256,7 +256,7 @@ export function reasonText(e: Ask): string {
   }
   return cap(e.why);
 }
-/** Who asked: "Purifiers follow PM2.5", "Air control (shadow)"; older text as written. */
+/** Who asked: "Purifier speed", "Air control (shadow)"; older text as written. */
 export function byText(e: Ask): string {
   const mode = e.d?.mode === "shadow" ? " (shadow)" : "";
   return (BY[e.by] ?? e.by) + mode;

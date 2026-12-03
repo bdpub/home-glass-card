@@ -649,7 +649,7 @@ var WHY = {
   odor: "Smell in a dark room",
   odor_clear: "Smell cleared"
 };
-var BY = { pm25_auto: "Purifiers follow PM2.5", air_control: "Air control" };
+var BY = { pm25_auto: "Purifier speed", air_control: "Air control" };
 var num = (x) => typeof x === "number" ? Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10) : "";
 function askText(e) {
   const d = e.d ?? {};
