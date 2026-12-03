@@ -354,6 +354,11 @@ describe("append-only purifier log (layout: history)", () => {
     expect(st).toContain("On · Manual · Turbo");
     expect(st).toContain("PM2.5 32 µg/m³ ≥ EU limit 25");
     expect(st).toContain('aria-label="Status: On · Manual · Turbo. Turbo. PM2.5 32 µg/m³ ≥ EU limit 25. 58 min ago. Opens Activity log"');
+    // no path: a plain status display, not a button
+    const plain = renderHistoryButton(items, now, "Activity log", "", { text: "On · Manual · Turbo", on: true });
+    expect(plain.startsWith("<div")).toBe(true);
+    expect(plain).not.toContain("Activity log");
+    expect(plain).not.toContain("chevron");
     expect(renderHistoryList([], now, "h")).toContain("No changes recorded yet.");
   });
 });

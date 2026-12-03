@@ -653,6 +653,7 @@ var historyCss = `
   .hb { display: flex; align-items: center; gap: 12px; padding: 12px; min-height: 64px; width: 100%; box-sizing: border-box; border-radius: 12px;
         background: var(--ha-card-background, var(--card-background-color)); color: var(--primary-text-color); font: inherit; text-align: left;
         border: 0; cursor: pointer; }
+  .hb.ro { cursor: default; }
   .hb:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
   .hb .ic { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
             background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); color: var(--secondary-text-color); --mdc-icon-size: 22px; }
@@ -696,8 +697,9 @@ function renderHistoryButton(items, now, name, go, status) {
     const r = real[0] ? describe(real[0]) : undefined;
     const alert = r?.tone === "alert";
     const why = !r ? "" : alert ? `⚠ ${r.what} not applied` : r.tone === "waiting" ? `${r.what} requested, waiting…` : r.cause.text || r.what;
-    const label = [`Status: ${status.text}`, r ? summary(real, now, short) : "", `Opens ${name}`].filter(Boolean).join(". ");
-    return `<button class="hb${status.on ? " on" : ""}${alert ? " alert" : ""}" data-go="${esc3(go)}" aria-label="${esc3(label)}"><span class="ic"><ha-icon icon="${alert ? "mdi:alert-outline" : "mdi:air-purifier"}"></ha-icon></span><span class="tx"><span class="r1"><span class="tn">Status</span><span class="tm">${esc3(name)}</span></span><span class="one">${esc3(status.text)}</span>${r ? `<span class="sub2${alert ? " alert" : ""}"><span class="why">${esc3(why)}</span><span class="when">&nbsp;· ${esc3(relative(r.time, now))}</span></span>` : ""}</span><ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
+    const label = [`Status: ${status.text}`, r ? summary(real, now, short) : "", go ? `Opens ${name}` : ""].filter(Boolean).join(". ");
+    const tag = go ? "button" : "div";
+    return `<${tag} class="hb${status.on ? " on" : ""}${alert ? " alert" : ""}${go ? "" : " ro"}"${go ? ` data-go="${esc3(go)}"` : ' role="group"'} aria-label="${esc3(label)}"><span class="ic"><ha-icon icon="${alert ? "mdi:alert-outline" : "mdi:air-purifier"}"></ha-icon></span><span class="tx"><span class="r1"><span class="tn">Status</span>${go ? `<span class="tm">${esc3(name)}</span>` : ""}</span><span class="one">${esc3(status.text)}</span>${r ? `<span class="sub2${alert ? " alert" : ""}"><span class="why">${esc3(why)}</span><span class="when">&nbsp;· ${esc3(relative(r.time, now))}</span></span>` : ""}</span>${go ? '<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon>' : ""}</${tag}>`;
   }
   const r = items[0] ? describe(items[0]) : undefined;
   const label = `${name}. ${summary(items, now, short)}`;
