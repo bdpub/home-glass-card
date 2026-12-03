@@ -54,6 +54,28 @@ describe("activity log presentation", () => {
     ]);
     expect(e.map((c) => diffActivity(c.from, c.to))).toEqual(["Turned on · 100%", "100% → 73%", "Turned off", "Went offline", "Back online · 100%", "Low → Sleep speed"]);
   });
+  test("commands and plans: codes and numbers are worded here; older text entries read as written", () => {
+    const at = (o: object, t: number) => ({ s: JSON.stringify(o), lc: 1_800_000_000 + t });
+    const e = parseEntries([
+      at({ t: "cmd", req: "turbo", pm: 32.4, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }, 0),
+      at({ t: "cmd", req: "auto", pm: 8.04, op: "lt", lim: 10, by: "pm25_auto" }, 1),
+      at({ t: "cmd", req: "auto", on: 1, why: "fan_off", by: "pm25_auto" }, 2),
+      at({ t: "plan", req: "turbo", pm: 105, op: "ge", lim: 37.5, ref: "WHO-IT3", by: "air_control", mode: "shadow" }, 3),
+      at({ t: "plan", req: "notify", tier: "Very high", lvl: "critical", all: 1, pm: 123.4, avg: "1h", by: "air_control", mode: "shadow" }, 4),
+      at({ t: "plan", req: "medium", why: "night_cap", pm: 30, by: "air_control", mode: "shadow" }, 5),
+      at({ t: "cmd", req: "Turbo", why: "PM2.5 32 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 6),
+    ]);
+    const rows = pairEntries(e, 1_800_000_000_000 + 10_000).map((i) => row(i));
+    expect(rows.map((r) => [r.what, r.cause.text, r.by]).reverse()).toEqual([
+      ["Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", "Purifiers follow PM2.5"],
+      ["Auto", "PM2.5 8 µg/m³ < 10", "Purifiers follow PM2.5"],
+      ["Turn on · Auto", "Was switched off; purifiers are kept on", "Purifiers follow PM2.5"],
+      ["Turbo", "PM2.5 105 µg/m³ ≥ WHO interim target 37.5", "Air control (shadow)"],
+      ["Notify: Very high (critical, everyone)", "PM2.5 1-hour mean 123 µg/m³", "Air control (shadow)"],
+      ["Medium", "Night: bedrooms stay quiet", "Air control (shadow)"],
+      ["Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", "Purifiers follow PM2.5"],
+    ]);
+  });
   test("timeline row: device · room first, time, what, why; a known device makes the row open it", () => {
     const [i] = pairEntries(parseEntries([{ s: JSON.stringify({ t: "chg", from: 40, to: "off", src: "outside" }), lc: 1_800_000_000 }]), 1_800_000_600_000);
     const html = renderRow(i!, { room: "Hallway", device: "Front door", type: "light", entity: "light.hallway_front_door" });

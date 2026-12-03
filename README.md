@@ -101,10 +101,16 @@ Each value written to the helper (an `input_text`, max 255) is one JSON entry; t
 log (10 days with HA's default recorder). Entries hold **data only**, everything shown is derived here:
 
 ```json
-{"t":"cmd","req":"Turbo","why":"PM2.5 32 µg/m³ ≥ EU limit 25","by":"Purifiers follow PM2.5","at":1796250000}
-{"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","why":"","at":1796250002}
-{"t":"plan","req":"Turbo","why":"PM2.5 105 µg/m³ ≥ 37.5","by":"Air control (shadow)","at":1796250010}
+{"t":"cmd","req":"turbo","pm":32,"op":"ge","lim":25,"ref":"EU","by":"pm25_auto","at":1796250000}
+{"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","src":"","at":1796250002}
+{"t":"plan","req":"turbo","pm":105,"op":"ge","lim":37.5,"ref":"WHO-IT3","by":"air_control","mode":"shadow","at":1796250010}
+{"t":"chg","from":"off","to":100,"src":"outside","scene":"Concentrate","at":1796250020}
 ```
+
+Codes the card words: `req` auto · medium · high · turbo · plasmawave_off · notify (+ `tier`, `lvl`, `all`) · clear,
+`"on":1` to turn on too; a reason is a reading (`pm`, `op` ge|lt, `lim`, `ref` EU · WHO · WHO-IT3 · AQHI+, `avg`
+1h) or `why` fan_off · plasmawave · night_cap · sensor_offline · alert · normal; `by` pm25_auto · air_control (+
+`mode` shadow). Older entries written as text (`"req":"Turbo","why":"PM2.5 …"`) are shown as written.
 
 A **plan** is what a controller *would* do (e.g. one running in shadow mode): labelled "Plan", never paired.
 A **command** (what was asked, why, by whom) is paired with the first **change** observed within 2 minutes after

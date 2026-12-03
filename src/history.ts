@@ -4,13 +4,17 @@ import { esc } from "./util";
 // what was observed, why); everything shown — "→", "waiting…", "not applied", times — is derived here.
 //
 // Entry kinds (keys kept short to fit a 255-char input_text):
-//   command: {"t":"cmd","req":"Turbo","why":"PM2.5 32 µg/m³ ≥ EU limit 25","by":"Purifiers follow PM2.5","at":…}
+//   command: {"t":"cmd","req":"turbo","pm":32,"op":"ge","lim":25,"ref":"EU","by":"pm25_auto","at":…}
+//            req: auto | medium | high | turbo | plasmawave_off | notify (+ tier, lvl, all) | clear; "on":1 = turn on too
+//            the reason as data: a reading (pm, op ge|lt, lim, ref: EU | WHO | WHO-IT3 | AQHI+, avg: 1h) or a code
+//            (why: fan_off | plasmawave | night_cap | sensor_offline | alert | normal); by: pm25_auto | air_control
+//            (+ mode: shadow). The card words all of it. Older entries carry text (req "Turbo", why "PM2.5 …"): read as is.
 //   change:  {"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","src":"winix_auto","at":…}
 //            {"t":"chg","from":"off","to":100,"src":"outside","scene":"Concentrate","at":…}   (a light: level 0–100 %)
 //            src (the cause, a code; the card words it): user (+who), automation / script (+name), ha, outside,
 //            winix_auto, winix_unit, offline, online, "" (the result of a command just before). Older entries carry
 //            the cause as text in "why" instead; both are read.
-//   plan:    {"t":"plan","req":"Turbo","why":"PM2.5 105 µg/m³ ≥ 37.5","by":"Air control (shadow)","at":…}
+//   plan:    {"t":"plan","req":"turbo","pm":105,"op":"ge","lim":37.5,"ref":"WHO-IT3","by":"air_control","mode":"shadow","at":…}
 //            (what a controller WOULD do; nothing was sent, so it is never paired with a change)
 // "at" (epoch seconds) only makes consecutive identical entries distinct; the event time is the recorded time.
 
@@ -22,9 +26,9 @@ export interface RawState {
 
 // `source` (e.g. "Living Room purifier") is presentation context added when several logs are merged; not stored.
 export type Entry =
-  | { kind: "cmd"; time: number; req: string; why: string; by: string; source?: string }
+  | { kind: "cmd"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string }
   | { kind: "chg"; time: number; from: string; to: string; why: string; src?: string; who?: string; name?: string; scene?: string; source?: string }
-  | { kind: "plan"; time: number; req: string; why: string; by: string; source?: string };
+  | { kind: "plan"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string };
 
 export type Status = "applied" | "waiting" | "not-applied";
 
@@ -53,13 +57,13 @@ export function parseEntries(rows: RawState[], source?: string): Entry[] {
       if (x === "off" || x === "offline" || x === "on") return x[0]!.toUpperCase() + x.slice(1);
       return typeof x === "string" ? x : "";
     };
-    if (v.t === "cmd" && str("req")) out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), source });
+    if (v.t === "cmd" && str("req")) out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
     else if (v.t === "chg" && level("to")) {
       const c: Extract<Entry, { kind: "chg" }> = { kind: "chg", time, from: level("from"), to: level("to"), why: str("why"), source };
       if (typeof v.src === "string") Object.assign(c, { src: v.src, who: str("who"), name: str("name"), scene: str("scene") });
       out.push(c);
     }
-    else if (v.t === "plan" && str("req")) out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), source });
+    else if (v.t === "plan" && str("req")) out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
   }
   return out.sort((a, b) => a.time - b.time);
 }
@@ -206,6 +210,47 @@ export function classifyCause(why: string): Cause {
   return { kind: "other", label: "", text: cap(w) };
 }
 
+// ---- commands and plans: codes → words ----
+
+type Ask = Extract<Entry, { kind: "cmd" | "plan" }>;
+const REQ: Record<string, string> = { auto: "Auto", medium: "Medium", high: "High", turbo: "Turbo", plasmawave_off: "PlasmaWave off", clear: "Clear alert" };
+const REF: Record<string, string> = { EU: "EU limit", WHO: "WHO", "WHO-IT3": "WHO interim target", "AQHI+": "Canada AQHI+" };
+const WHY: Record<string, string> = {
+  fan_off: "Was switched off; purifiers are kept on",
+  plasmawave: "PlasmaWave is always kept off",
+  night_cap: "Night: bedrooms stay quiet",
+  sensor_offline: "Room sensor offline",
+  alert: "PM2.5 alert active (1-hour mean)",
+  normal: "Back to normal",
+};
+const BY: Record<string, string> = { pm25_auto: "Purifiers follow PM2.5", air_control: "Air control" };
+const num = (x: unknown) => (typeof x === "number" ? (Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10)) : "");
+
+/** What was asked: "Turbo", "Turn on · Auto", "Notify: Very high (critical, everyone)"; older entries as written. */
+export function askText(e: Ask): string {
+  const d = e.d ?? {};
+  if (e.req === "notify") return `Notify: ${d.tier ?? "alert"} (${[d.lvl, d.all ? "everyone" : ""].filter(Boolean).join(", ")})`;
+  const w = REQ[e.req] ?? e.req;
+  return d.on ? `Turn on · ${w}` : w;
+}
+/** Why: "PM2.5 32 µg/m³ ≥ EU limit 25", "PM2.5 1-hour mean 123 µg/m³", a coded reason, or older text as written. */
+export function reasonText(e: Ask): string {
+  const d = e.d ?? {};
+  if (WHY[e.why]) return WHY[e.why]!; // a coded reason says more than the reading that came with it
+  if (typeof d.pm === "number") {
+    const head = d.avg === "1h" ? `PM2.5 1-hour mean ${num(d.pm)} µg/m³` : `PM2.5 ${num(d.pm)} µg/m³`;
+    if (typeof d.lim !== "number") return head;
+    const ref = typeof d.ref === "string" ? `${REF[d.ref] ?? d.ref} ` : "";
+    return `${head} ${d.op === "lt" ? "<" : "≥"} ${ref}${d.lim}`; // limits exactly as set (37.5)
+  }
+  return cap(e.why);
+}
+/** Who asked: "Purifiers follow PM2.5", "Air control (shadow)"; older text as written. */
+export function byText(e: Ask): string {
+  const mode = e.d?.mode === "shadow" ? " (shadow)" : "";
+  return (BY[e.by] ?? e.by) + mode;
+}
+
 export type Tone = "normal" | "waiting" | "alert" | "plan";
 /** Everything a row shows, derived from one item. */
 export interface Row {
@@ -222,21 +267,23 @@ export interface Row {
 export function describe(i: Item): Row {
   if (i.kind === "plan") {
     const p = i.entry;
-    return { tone: "plan", flag: "Plan", what: p.req, cause: { kind: "plan", label: "Plan", text: cap(p.why) }, by: p.by, note: "not sent", time: p.time, source: p.source };
+    return { tone: "plan", flag: "Plan", what: askText(p), cause: { kind: "plan", label: "Plan", text: reasonText(p) }, by: byText(p), note: "not sent", time: p.time, source: p.source };
   }
   if (i.kind === "chg") {
     const c = i.entry;
     return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", time: c.time, source: c.source };
   }
   const c = i.entry;
-  const cause: Cause = { kind: "automation", label: "Automation", text: cap(c.why) };
+  const cause: Cause = { kind: "automation", label: "Automation", text: reasonText(c) };
+  const what = askText(c);
+  const by = byText(c);
   if (i.result) {
     const s = Math.round((i.result.time - c.time) / 1000);
-    return { tone: "normal", flag: "", what: c.req, cause, by: c.by, note: s >= 1 ? `applied in ${s} s` : "applied", time: i.result.time, source: c.source };
+    return { tone: "normal", flag: "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", time: i.result.time, source: c.source };
   }
   return i.status === "waiting"
-    ? { tone: "waiting", flag: "Waiting…", what: c.req, cause, by: c.by, note: "", time: c.time, source: c.source }
-    : { tone: "alert", flag: "Not applied", what: c.req, cause, by: c.by, note: "", time: c.time, source: c.source };
+    ? { tone: "waiting", flag: "Waiting…", what, cause, by, note: "", time: c.time, source: c.source }
+    : { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
 }
 
 /** A problem: a command that wasn't applied, or the device dropping off the network. */

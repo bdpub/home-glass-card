@@ -494,14 +494,14 @@ function parseEntries(rows, source) {
       return typeof x === "string" ? x : "";
     };
     if (v.t === "cmd" && str("req"))
-      out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), source });
+      out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
     else if (v.t === "chg" && level("to")) {
       const c = { kind: "chg", time, from: level("from"), to: level("to"), why: str("why"), source };
       if (typeof v.src === "string")
         Object.assign(c, { src: v.src, who: str("who"), name: str("name"), scene: str("scene") });
       out.push(c);
     } else if (v.t === "plan" && str("req"))
-      out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), source });
+      out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
   }
   return out.sort((a, b) => a.time - b.time);
 }
@@ -632,22 +632,60 @@ function classifyCause(why) {
     return { kind: "connection", label: "Connection", text: "" };
   return { kind: "other", label: "", text: cap(w) };
 }
+var REQ = { auto: "Auto", medium: "Medium", high: "High", turbo: "Turbo", plasmawave_off: "PlasmaWave off", clear: "Clear alert" };
+var REF = { EU: "EU limit", WHO: "WHO", "WHO-IT3": "WHO interim target", "AQHI+": "Canada AQHI+" };
+var WHY = {
+  fan_off: "Was switched off; purifiers are kept on",
+  plasmawave: "PlasmaWave is always kept off",
+  night_cap: "Night: bedrooms stay quiet",
+  sensor_offline: "Room sensor offline",
+  alert: "PM2.5 alert active (1-hour mean)",
+  normal: "Back to normal"
+};
+var BY = { pm25_auto: "Purifiers follow PM2.5", air_control: "Air control" };
+var num = (x) => typeof x === "number" ? Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10) : "";
+function askText(e) {
+  const d = e.d ?? {};
+  if (e.req === "notify")
+    return `Notify: ${d.tier ?? "alert"} (${[d.lvl, d.all ? "everyone" : ""].filter(Boolean).join(", ")})`;
+  const w = REQ[e.req] ?? e.req;
+  return d.on ? `Turn on · ${w}` : w;
+}
+function reasonText(e) {
+  const d = e.d ?? {};
+  if (WHY[e.why])
+    return WHY[e.why];
+  if (typeof d.pm === "number") {
+    const head = d.avg === "1h" ? `PM2.5 1-hour mean ${num(d.pm)} µg/m³` : `PM2.5 ${num(d.pm)} µg/m³`;
+    if (typeof d.lim !== "number")
+      return head;
+    const ref = typeof d.ref === "string" ? `${REF[d.ref] ?? d.ref} ` : "";
+    return `${head} ${d.op === "lt" ? "<" : "≥"} ${ref}${d.lim}`;
+  }
+  return cap(e.why);
+}
+function byText(e) {
+  const mode = e.d?.mode === "shadow" ? " (shadow)" : "";
+  return (BY[e.by] ?? e.by) + mode;
+}
 function describe(i) {
   if (i.kind === "plan") {
     const p = i.entry;
-    return { tone: "plan", flag: "Plan", what: p.req, cause: { kind: "plan", label: "Plan", text: cap(p.why) }, by: p.by, note: "not sent", time: p.time, source: p.source };
+    return { tone: "plan", flag: "Plan", what: askText(p), cause: { kind: "plan", label: "Plan", text: reasonText(p) }, by: byText(p), note: "not sent", time: p.time, source: p.source };
   }
   if (i.kind === "chg") {
     const c = i.entry;
     return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", time: c.time, source: c.source };
   }
   const c = i.entry;
-  const cause = { kind: "automation", label: "Automation", text: cap(c.why) };
+  const cause = { kind: "automation", label: "Automation", text: reasonText(c) };
+  const what = askText(c);
+  const by = byText(c);
   if (i.result) {
     const s = Math.round((i.result.time - c.time) / 1000);
-    return { tone: "normal", flag: "", what: c.req, cause, by: c.by, note: s >= 1 ? `applied in ${s} s` : "applied", time: i.result.time, source: c.source };
+    return { tone: "normal", flag: "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", time: i.result.time, source: c.source };
   }
-  return i.status === "waiting" ? { tone: "waiting", flag: "Waiting…", what: c.req, cause, by: c.by, note: "", time: c.time, source: c.source } : { tone: "alert", flag: "Not applied", what: c.req, cause, by: c.by, note: "", time: c.time, source: c.source };
+  return i.status === "waiting" ? { tone: "waiting", flag: "Waiting…", what, cause, by, note: "", time: c.time, source: c.source } : { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
 }
 var isProblem = (i, r = describe(i)) => r.tone === "alert" || i.kind === "chg" && i.entry.to === "Offline";
 function openProblem(items, now, hours = 24) {
