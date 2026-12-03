@@ -302,12 +302,13 @@ export function renderHistoryButton(items: Item[], now: number, name: string, go
     const r = real[0] ? describe(real[0]) : undefined;
     const alert = r?.tone === "alert";
     const why = !r ? "" : alert ? `⚠ ${r.what} not applied` : r.tone === "waiting" ? `${r.what} requested, waiting…` : r.cause.text || r.what;
-    // without `go` it is a plain status display (not a button): no link, no "name ›"
+    // the name is spoken ("Opens Activity log"), not shown: the chevron says it opens something; without `go` it is a
+    // plain status display (not a button)
     const label = [`Status: ${status.text}`, r ? summary(real, now, short) : "", go ? `Opens ${name}` : ""].filter(Boolean).join(". ");
     const tag = go ? "button" : "div";
     return `<${tag} class="hb${status.on ? " on" : ""}${alert ? " alert" : ""}${go ? "" : " ro"}"${go ? ` data-go="${esc(go)}"` : ' role="group"'} aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${
       alert ? "mdi:alert-outline" : "mdi:air-purifier"
-    }"></ha-icon></span><span class="tx"><span class="r1"><span class="tn">Status</span>${go ? `<span class="tm">${esc(name)}</span>` : ""}</span><span class="one">${esc(status.text)}</span>${
+    }"></ha-icon></span><span class="tx"><span class="r1"><span class="tn">Status</span></span><span class="one">${esc(status.text)}</span>${
       r ? `<span class="sub2${alert ? " alert" : ""}"><span class="why">${esc(why)}</span><span class="when">&nbsp;· ${esc(relative(r.time, now))}</span></span>` : ""
     }</span>${go ? '<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon>' : ""}</${tag}>`;
   }

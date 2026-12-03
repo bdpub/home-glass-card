@@ -351,6 +351,8 @@ describe("append-only purifier log (layout: history)", () => {
     // the Status tile: current state first, then why and when; a tap opens the log
     const st = renderHistoryButton(items, now, "Activity log", "path:/x", { text: "On · Manual · Turbo", on: true });
     expect(st).toContain('<span class="tn">Status</span>');
+    expect(st).not.toContain(">Activity log<"); // spoken, not shown
+    expect(st).toContain("chevron-right");
     expect(st).toContain("On · Manual · Turbo");
     expect(st).toContain("PM2.5 32 µg/m³ ≥ EU limit 25");
     expect(st).toContain('aria-label="Status: On · Manual · Turbo. Turbo. PM2.5 32 µg/m³ ≥ EU limit 25. 58 min ago. Opens Activity log"');
