@@ -308,7 +308,7 @@ describe("bottom tab bar (layout: nav)", () => {
   });
 });
 
-import { pairEntries, parseEntries, renderHistoryButton, renderHistoryList, shortSources, summary } from "./history";
+import { pairEntries, parseEntries, renderHistoryButton, renderHistoryList, summary } from "./history";
 
 describe("append-only purifier log (layout: history)", () => {
   const T0 = Date.UTC(2026, 11, 2, 20, 0, 0) / 1000; // epoch seconds, as HA's history returns
@@ -375,14 +375,15 @@ describe("house-wide Activity (several logs merged)", () => {
     const items = pairEntries([...lr, ...br], now);
     expect(items.map((i) => i.kind)).toEqual(["chg", "cmd"]); // the bedroom change is not the living room command's result
     expect(items[1]).toMatchObject({ status: "not-applied" });
-    expect(summary(items, now, shortSources(["Living Room purifier", "Bedroom purifier"]))).toBe("Bedroom. Low → Medium speed. Winix Auto (odor). 58 min ago".replace(" → ", " to "));
-    const list = renderHistoryList(items, now, "Activity");
-    expect(list).toContain('<span class="rm">Bedroom</span> · Winix Auto (odor)');
-    expect(list).toContain('<span class="rm">Living Room</span>');
+    const meta = (i: (typeof items)[number]) => ({ room: (i.entry.source ?? "").replace(" purifier", ""), device: "", type: "purifier" });
+    expect(summary(items, now, meta)).toBe("Bedroom. Low to Medium speed. Winix Auto (odor). 58 min ago");
+    const list = renderHistoryList(items, now, "Activity", meta);
+    expect(list).toContain('<span class="pl">Bedroom</span>');
+    expect(list).toContain('<span class="pl">Living Room</span>');
   });
   test("validate: logs (entity + label each) instead of entity", () => {
     expect(validate({ layout: "history", logs: [{ entity: "input_text.a", label: "A" }] }).layout).toBe("history");
-    expect(() => validate({ layout: "history", logs: [{ entity: "input_text.a" }] })).toThrow();
+    expect(() => validate({ layout: "history", logs: [{ label: "A" }] })).toThrow();
   });
 });
 

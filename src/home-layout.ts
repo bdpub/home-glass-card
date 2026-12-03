@@ -6,6 +6,7 @@
 // Tiles follow HA's Filter-tile pattern: grey icon when OK, coloured icon + word when not.
 // Every interactive element carries data-go: "path:/x", "more-info:entity", "run:script.x", "sheet:limits" or "close:sheet".
 import { type CardConfig, type HomeView, type Problem, type Reading, type Severity, actionsOf } from "./model";
+import { esc } from "./util";
 
 export const homeCss = `
   .home { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
@@ -105,7 +106,6 @@ export const homeCss = `
   a.src:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 `;
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 /** "CO₂" with the subscript drawn from the font's own "2": HA's font lacks U+2082, so iOS borrows a misaligned glyph. */
 export const chem = (t: string) => esc(t).replace(/₂/g, `<span class="sub2">2</span>`);
 /** Screen readers get a predictable "CO2". */

@@ -110,8 +110,14 @@ A **plan** is what a controller *would* do (e.g. one running in shadow mode): la
 A **command** (what was asked, why, by whom) is paired with the first **change** observed within 2 minutes after
 it ("applied in 2 s"); without one it is labelled *Waiting…*, then *⚠ Not applied*. Writers only ever append.
 
-Rows say only what changed ("Low → Sleep speed", "Auto → Manual", "Went offline"), then where · why on a quiet second
-line, then who asked · the result. Clock times in lists, "2 min ago" on buttons; labels, never colour alone.
+Lists are a timeline: a band per day ("Today · December 2"), then one row per event on a rail of device icons
+(bulb on/off, purifier, ⚠ for problems): **device · room** and the time, what changed ("Low → Sleep speed", "Turned
+on · 100%", "Went offline"), why, then who asked · the result. A log with a `target` makes its rows open that device
+(HA's more-info). "2 min ago" on buttons; labels, never colour alone.
+
+Changes may store the cause as a code (`src`: user + `who`, automation / script + `name`, ha, outside, winix_auto,
+winix_unit, offline, online; optional `scene`) and light levels as numbers (`"to":100`, `"off"`, `"offline"`); the card
+words them. Older entries with a text `why` still read the same.
 
 - `mode: log` — the house-wide log: a search field and two labelled menus (**Room**, **Show**: Everything, Problems,
   Lights, Purifiers, Changes, Commands, Plans). Filters live in the URL (`?room=living-room&show=problems&q=turbo`), so other cards can
@@ -121,17 +127,17 @@ line, then who asked · the result. Clock times in lists, "2 min ago" on buttons
   without `path` it is a plain display, not a button.
 - `mode: list` — one log (or several merged) by day, newest first.
 
-Several logs: give `logs` instead of `entity`; each has a unique `label` and optionally a `room` (the filter key and
-the text shown in rows), a `device` (shown next to the room, e.g. "Front door" in a hallway with two lights) and a
-`type` (`light`, `purifier`: the Show menu's Lights / Purifiers filter on it). Merging is presentation only, and a command pairs only with a change from the same log.
+Several logs: give `logs` instead of `entity`; each has a `room` (the Room filter), a `device` (shown before the
+room, e.g. "Front door"), a `type` (`light`, `purifier`: the Show menu filters on it) and a `target` (the device's
+entity, opened by a tap). Merging is presentation only, and a command pairs only with a change from the same log.
 
 ```yaml
 type: custom:home-glass-card
 layout: history
 mode: log
 logs:
-  - {entity: input_text.winix_living_room_log, label: Living Room purifier, room: Living Room}
-  - {entity: input_text.winix_bedroom_log, label: Bedroom purifier, room: Bedroom}
+  - {entity: input_text.winix_living_room_log, room: Living Room, device: Purifier, type: purifier, target: fan.winix_living_room}
+  - {entity: input_text.light_hallway_front_door_log, room: Hallway, device: Front door, type: light, target: light.hallway_front_door}
 ```
 
 ```yaml

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { classifyCause, describe as row, diffActivity, pairEntries, parseEntries, relative, setMe, shortSources, summary } from "./history";
+import { causeOf, classifyCause, describe as row, diffActivity, pairEntries, parseEntries, relative, renderRow, setMe, summary } from "./history";
 
 describe("activity log presentation", () => {
   test("diffActivity", () => {
@@ -33,16 +33,41 @@ describe("activity log presentation", () => {
     const n = 1e12;
     expect([0.5, 2, 59, 61, 60 * 23, 60 * 25, 60 * 50].map((m) => relative(n - m * 60_000, n))).toEqual(["Just now", "2 min ago", "59 min ago", "1 h ago", "23 h ago", "Yesterday", "2 days ago"]);
   });
-  test("shortSources", () => {
-    const s = shortSources(["Living Room purifier", "Bedroom purifier"]);
-    expect(s("Living Room purifier")).toBe("Living Room");
-    expect(shortSources(["Living Room purifier", "Hall lights"])("Hall lights")).toBe("Hall lights");
+  test("cause codes are worded here, not stored as sentences; numbers are light levels", () => {
+    setMe("Sam");
+    const e = parseEntries([
+      { s: JSON.stringify({ t: "chg", from: "off", to: 100, src: "outside", scene: "Concentrate" }), lc: 1 },
+      { s: JSON.stringify({ t: "chg", from: 100, to: 73, src: "user", who: "Sam" }), lc: 2 },
+      { s: JSON.stringify({ t: "chg", from: 73, to: "off", src: "automation", name: "Sunset", scene: "Read" }), lc: 3 },
+      { s: JSON.stringify({ t: "chg", from: "off", to: "offline", src: "offline" }), lc: 4 },
+      { s: JSON.stringify({ t: "chg", from: "offline", to: 100, src: "online" }), lc: 5 },
+      { s: JSON.stringify({ t: "chg", from: "Auto · Low speed", to: "Auto · Sleep speed", src: "winix_auto" }), lc: 6 },
+    ]) as any[];
+    expect(e.map((c) => [c.from, c.to])).toEqual([["Off", "100%"], ["100%", "73%"], ["73%", "Off"], ["Off", "Offline"], ["Offline", "100%"], ["Auto · Low speed", "Auto · Sleep speed"]]);
+    expect(e.map((c) => causeOf(c).text)).toEqual([
+      "Scene Concentrate · Hue app, Apple Home or Siri",
+      "You in Home Assistant",
+      "Automation: Sunset", // a scene isn't named when the light went off
+      "Power or connection lost",
+      "Power restored (bulbs come back at full brightness)",
+      "Winix Auto (odor)",
+    ]);
+    expect(e.map((c) => diffActivity(c.from, c.to))).toEqual(["Turned on · 100%", "100% → 73%", "Turned off", "Went offline", "Back online · 100%", "Low → Sleep speed"]);
+  });
+  test("timeline row: device · room first, time, what, why; a known device makes the row open it", () => {
+    const [i] = pairEntries(parseEntries([{ s: JSON.stringify({ t: "chg", from: 40, to: "off", src: "outside" }), lc: 1_800_000_000 }]), 1_800_000_600_000);
+    const html = renderRow(i!, { room: "Hallway", device: "Front door", type: "light", entity: "light.hallway_front_door" });
+    expect(html).toContain('data-go="more-info:light.hallway_front_door"');
+    expect(html).toContain('<span class="pl">Front door · Hallway</span>');
+    expect(html).toContain('mdi:lightbulb-outline');
+    expect(html).toContain('aria-label="Front door · Hallway. Turned off. Hue app, Apple Home or Siri.');
+    expect(renderRow(i!, { room: "Hallway", device: "Front door", type: "light" })).not.toContain("<button");
   });
   test("summary reads as sentences", () => {
     const T0 = 1_800_000_000;
     const r = (o: object, t: number) => ({ s: JSON.stringify(o), lc: T0 + t });
     const items = pairEntries(parseEntries([r({ t: "chg", from: "Auto · Low speed", to: "Auto · Sleep speed", why: "Winix Auto (odor)" }, 0)], "Living Room purifier"), (T0 + 120) * 1000);
-    expect(summary(items, (T0 + 120) * 1000)).toBe("Living Room purifier. Low to Sleep speed. Winix Auto (odor). 2 min ago");
+    expect(summary(items, (T0 + 120) * 1000, () => ({ room: "Living Room", device: "Purifier", type: "purifier" }))).toBe("Purifier · Living Room. Low to Sleep speed. Winix Auto (odor). 2 min ago");
     const c = pairEntries(parseEntries([r({ t: "cmd", req: "Turbo", why: "PM2.5 32", by: "P" }, 0), r({ t: "chg", from: "Auto · Low speed", to: "Manual · Turbo", why: "" }, 2)]), (T0 + 60) * 1000);
     expect(row(c[0]!)).toMatchObject({ what: "Turbo", note: "applied in 2 s", tone: "normal" });
   });

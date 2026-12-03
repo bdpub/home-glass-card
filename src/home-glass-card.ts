@@ -4,9 +4,10 @@
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
 import { chem, homeCss, renderHome, renderSheet, spoken } from "./home-layout";
 import { hideTabs, navCss, releaseTabs, renderNav } from "./nav";
-import { type Item, type RawState, type StatusText, historyCss, openProblem, pairEntries, parseEntries, renderHistoryButton, renderHistoryList, setMe } from "./history";
-import { type Filter, type Meta, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
+import { type Item, type Meta, type MetaOf, type RawState, type StatusText, historyCss, openProblem, pairEntries, parseEntries, renderHistoryButton, renderHistoryList, setMe } from "./history";
+import { type Filter, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
+import { esc } from "./util";
 
 interface Hass {
   states: States;
@@ -71,7 +72,6 @@ const css = `
   }
 `;
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const header = (h: Header) =>
   h.kind === "alert"
@@ -162,14 +162,12 @@ class HomeGlassCard extends HTMLElement {
     this.renderLog(redrawControls);
   }
   private rooms(): string[] {
-    return [...new Set(this.logsOf().map((l) => l.room ?? l.label))].sort((a, b) => a.localeCompare(b));
+    return [...new Set(this.logsOf().map((l) => l.room ?? l.label ?? ""))].sort((a, b) => a.localeCompare(b));
   }
   private renderLog(redrawControls: boolean) {
     const c = this.config!;
     const out = this.root.querySelector(".out");
-    const meta = new Map<string, Meta>(this.logsOf().map((l) => [l.label, { room: l.room ?? l.label, device: l.device ?? "", type: l.type ?? "" }]));
-    const none: Meta = { room: "", device: "", type: "" };
-    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), (i: Item) => meta.get(i.entry.source ?? "") ?? none, Math.round((c.hours ?? 240) / 24));
+    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), this.metaOf(), Math.round((c.hours ?? 240) / 24));
     if (!out || redrawControls) {
       const focused = this.root.activeElement as HTMLElement | null;
       const key = focused?.dataset?.f;
@@ -221,10 +219,16 @@ class HomeGlassCard extends HTMLElement {
   }
   private historyItems() {
     const c = this.config!;
-    // merging several logs is presentation: each keeps its own entries; the label says where an event happened
+    // merging several logs is presentation: each keeps its own entries
     const multi = c.layout === "home" || !!c.logs?.length;
-    // the source is the log's label (unique); log mode maps it to room / device / type, merged lists shorten it
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), Date.now());
+    // an entry's source is its log (the helper's entity id); where and on what come from the log's config (metaOf)
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined)), Date.now());
+  }
+  /** Room / device / type / device entity of an item, from the config of the log it came from. */
+  private metaOf(): MetaOf {
+    const by = new Map<string, Meta>(this.logsOf().map((l) => [l.entity, { room: l.room ?? l.label ?? "", device: l.device ?? "", type: l.type ?? "", entity: l.target }]));
+    const none: Meta = { room: "", device: "", type: "" };
+    return (i: Item) => by.get(i.entry.source ?? "") ?? none;
   }
   /** Home layout: the Activity button (newest event across the activity logs). */
   private activityHtml(): string {
@@ -236,9 +240,9 @@ class HomeGlassCard extends HTMLElement {
       // dark cockpit: Home shows the log only while something is wrong
       const p = openProblem(items, now, a.problem_hours ?? 24);
       const to = a.problems_path ?? a.path;
-      return p ? renderHistoryButton([p], now, a.name ?? "Activity log", to ? "path:" + to : "") : "";
+      return p ? renderHistoryButton([p], now, a.name ?? "Activity log", to ? "path:" + to : "", undefined, this.metaOf()) : "";
     }
-    return renderHistoryButton(items, now, a.name ?? "Activity log", a.path ? "path:" + a.path : "");
+    return renderHistoryButton(items, now, a.name ?? "Activity log", a.path ? "path:" + a.path : "", undefined, this.metaOf());
   }
   /** The device's live state for a Status button, formatted by HA like a tile's state_content. */
   private statusText(): StatusText | undefined {
@@ -295,7 +299,7 @@ class HomeGlassCard extends HTMLElement {
     const items = this.historyItems();
     this.root.innerHTML = `<style>${historyCss}</style>${
       c.mode === "list"
-        ? renderHistoryList(items, now, c.name ?? "Activity log")
+        ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf())
         : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())
     }`;
   }

@@ -1,3 +1,4 @@
+import { esc } from "./util";
 // layout: nav — the app's bottom tab bar, placed in each view's sticky footer (HA sections view `footer.card`).
 // Icon above a one-word label (Apple HIG, Tab bars); the current tab is marked by a filled icon, bold label and a
 // filled pill (not colour alone) plus aria-current="page".
@@ -37,7 +38,6 @@ export const navCss = `
   @media (prefers-contrast: more) { .tabbar { background: var(--card-background-color); } .tab[aria-current="page"] { outline: 2px solid currentColor; outline-offset: -2px; } }
 `;
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** Index of the tab owning `pathname`: longest matching prefix among each tab's path and match list; -1 if none. */
 export function activeTab(tabs: NavTab[], pathname: string): number {

@@ -12,9 +12,9 @@ var SECONDARY = ["temperature", "humidity", "voc"];
 function validate(config) {
   const c = config;
   if (c?.layout === "history") {
-    const multi = Array.isArray(c.logs) && c.logs.length && c.logs.every((l) => l && typeof l.entity === "string" && typeof l.label === "string");
+    const multi = Array.isArray(c.logs) && c.logs.length && c.logs.every((l) => l && typeof l.entity === "string");
     if (!multi && (typeof c.entity !== "string" || !c.entity))
-      throw new Error("home-glass-card: layout history needs `entity` or `logs` (entity + label each)");
+      throw new Error("home-glass-card: layout history needs `entity` or `logs` (an entity each)");
     return c;
   }
   if (c?.layout === "nav") {
@@ -209,6 +209,9 @@ function homeView(config, states, forecastToday) {
   return { problems: all, shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
 }
 
+// src/util.ts
+var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 // src/home-layout.ts
 var homeCss = `
   .home { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
@@ -307,7 +310,6 @@ var homeCss = `
   a.src .ar { margin-left: auto; color: var(--secondary-text-color); font-size: 16px; }
   a.src:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 `;
-var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var chem = (t) => esc(t).replace(/₂/g, `<span class="sub2">2</span>`);
 var spoken = (t) => t.replace(/₂/g, "2");
 var icon = (name, cls = "") => `<span class="ic ${cls}"><ha-icon icon="${name}"></ha-icon></span>`;
@@ -417,7 +419,6 @@ var navCss = `
   .tab:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
   @media (prefers-contrast: more) { .tabbar { background: var(--card-background-color); } .tab[aria-current="page"] { outline: 2px solid currentColor; outline-offset: -2px; } }
 `;
-var esc2 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 function activeTab(tabs, pathname) {
   let best = -1;
   let len = -1;
@@ -434,9 +435,9 @@ function activeTab(tabs, pathname) {
 }
 function renderNav(tabs, pathname, label = "Sections") {
   const cur = activeTab(tabs, pathname);
-  return `<div class="slot" aria-hidden="true"></div><div class="pin"><div class="bar${tabs.length <= 3 ? " compact" : ""}"><nav class="tabbar" aria-label="${esc2(label)}" style="--n:${tabs.length}">${tabs.map((t, i) => {
+  return `<div class="slot" aria-hidden="true"></div><div class="pin"><div class="bar${tabs.length <= 3 ? " compact" : ""}"><nav class="tabbar" aria-label="${esc(label)}" style="--n:${tabs.length}">${tabs.map((t, i) => {
     const on = i === cur;
-    return `<a class="tab" href="${esc2(t.path)}" data-go="path:${esc2(t.path)}"${on ? ' aria-current="page"' : ""}><ha-icon icon="${esc2(on ? t.active_icon ?? t.icon : t.icon)}" aria-hidden="true"></ha-icon><span class="tl">${esc2(t.name)}</span></a>`;
+    return `<a class="tab" href="${esc(t.path)}" data-go="path:${esc(t.path)}"${on ? ' aria-current="page"' : ""}><ha-icon icon="${esc(on ? t.active_icon ?? t.icon : t.icon)}" aria-hidden="true"></ha-icon><span class="tl">${esc(t.name)}</span></a>`;
   }).join("")}</nav></div></div>`;
 }
 var HIDE_TABS_CSS = `div:not(.edit-mode) > .header .toolbar > ha-tab-group { visibility: hidden; }`;
@@ -484,11 +485,22 @@ function parseEntries(rows, source) {
       continue;
     }
     const str = (k) => typeof v[k] === "string" ? v[k] : "";
+    const level = (k) => {
+      const x = v[k];
+      if (typeof x === "number")
+        return `${Math.round(x)}%`;
+      if (x === "off" || x === "offline" || x === "on")
+        return x[0].toUpperCase() + x.slice(1);
+      return typeof x === "string" ? x : "";
+    };
     if (v.t === "cmd" && str("req"))
       out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), source });
-    else if (v.t === "chg" && str("to"))
-      out.push({ kind: "chg", time, from: str("from"), to: str("to"), why: str("why"), source });
-    else if (v.t === "plan" && str("req"))
+    else if (v.t === "chg" && level("to")) {
+      const c = { kind: "chg", time, from: level("from"), to: level("to"), why: str("why"), source };
+      if (typeof v.src === "string")
+        Object.assign(c, { src: v.src, who: str("who"), name: str("name"), scene: str("scene") });
+      out.push(c);
+    } else if (v.t === "plan" && str("req"))
       out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), source });
   }
   return out.sort((a, b) => a.time - b.time);
@@ -517,7 +529,6 @@ var ME = "";
 function setMe(name) {
   ME = name;
 }
-var esc3 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var cap = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
 function relative(ms, now) {
   const m = Math.floor((now - ms) / 60000);
@@ -582,6 +593,26 @@ function diffActivity(from, to) {
     core = arrow(a.speed, b.speed);
   return [core, pw].filter(Boolean).join(" · ") || to;
 }
+function causeOf(c) {
+  if (c.src === undefined)
+    return classifyCause(c.why);
+  const scene = c.scene && !["Off", "Offline"].includes(c.to) ? `Scene ${c.scene} · ` : "";
+  const who = c.who && ME && c.who === ME ? "You" : c.who || "Someone";
+  const base = {
+    user: { kind: "person", label: who, text: `${who} in Home Assistant` },
+    automation: { kind: "automation", label: "Automation", text: `Automation: ${c.name}` },
+    script: { kind: "automation", label: "Script", text: `Script: ${c.name}` },
+    ha: { kind: "automation", label: "Home Assistant", text: "Home Assistant" },
+    outside: { kind: "outside", label: "Outside Home Assistant", text: "Hue app, Apple Home or Siri" },
+    winix_auto: { kind: "auto", label: "Winix Auto", text: "Winix Auto (odor)" },
+    winix_unit: { kind: "unit", label: "Winix app or unit", text: "Winix app or unit" },
+    offline: { kind: "connection", label: "Connection", text: "Power or connection lost" },
+    online: { kind: "connection", label: "Connection", text: c.to === "100%" ? "Power restored (bulbs come back at full brightness)" : "" },
+    "": { kind: "none", label: "", text: "" }
+  };
+  const k = base[c.src] ?? { kind: "other", label: "", text: cap(c.src) };
+  return scene ? { ...k, text: scene + k.text } : k;
+}
 function classifyCause(why) {
   const w = why.trim();
   let m;
@@ -608,7 +639,7 @@ function describe(i) {
   }
   if (i.kind === "chg") {
     const c = i.entry;
-    return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: classifyCause(c.why), by: "", note: "", time: c.time, source: c.source };
+    return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", time: c.time, source: c.source };
   }
   const c = i.entry;
   const cause = { kind: "automation", label: "Automation", text: cap(c.why) };
@@ -634,20 +665,17 @@ function openProblem(items, now, hours = 24) {
   }
   return;
 }
-function shortSources(labels) {
-  const words = labels.map((l) => l.split(" "));
-  const last = words[0]?.[words[0].length - 1];
-  const common = new Set(labels).size > 1 && !!last && words.every((w) => w.length > 1 && w[w.length - 1] === last);
-  return (l) => common ? l.slice(0, -(last.length + 1)) : l;
-}
-function summary(items, now, short = (l) => l) {
+var NO_META = { room: "", device: "", type: "" };
+var noMeta = () => NO_META;
+var placeOf = (m, withRoom = true) => [m.device, withRoom ? m.room : ""].filter(Boolean).join(" · ");
+function summary(items, now, metaOf = noMeta) {
   const i = items[0];
   if (!i)
     return "No changes recorded yet";
   const r = describe(i);
   const what = r.what.replace(/ → /g, " to ");
   const head = r.tone === "plan" ? `Plan, not sent: ${what}` : r.tone === "alert" ? `${what} not applied` : r.tone === "waiting" ? `${what} requested, waiting` : what;
-  return [r.source ? short(r.source) : "", head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ");
+  return [placeOf(metaOf(i)), head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ");
 }
 var historyCss = `
   .hb { display: flex; align-items: center; gap: 12px; padding: 12px; min-height: 64px; width: 100%; box-sizing: border-box; border-radius: 12px;
@@ -663,7 +691,8 @@ var historyCss = `
   .hb .r1 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .hb .tn { font-size: 14px; line-height: 20px; font-weight: 600; }
   .hb .tm { font-size: 13px; line-height: 20px; color: var(--secondary-text-color); white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .hb .chev { color: var(--secondary-text-color); --mdc-icon-size: 20px; flex: none; margin-right: -4px; }
+  .chev { color: var(--secondary-text-color); --mdc-icon-size: 20px; flex: none; }
+  .hb .chev { margin-right: -4px; }
   .hb .one { font-size: 16px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hb .sub { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hb .sub2 { display: flex; min-width: 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
@@ -677,70 +706,102 @@ var historyCss = `
          border: 1px solid var(--divider-color); color: var(--secondary-text-color); white-space: nowrap; }
   .lbl.plan { border-style: dashed; }
   .lbl.alert { border-color: var(--error-color); color: var(--error-color); }
-  .hl { background: var(--ha-card-background, var(--card-background-color)); border-radius: 12px; padding: 4px 16px 12px; color: var(--primary-text-color); }
-  .hl h3 { font-size: 14px; line-height: 20px; font-weight: 700; margin: 12px 0 4px; color: var(--secondary-text-color); }
-  .hl ol { list-style: none; margin: 0; padding: 0; }
-  .ev { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
-  .ev:first-child { border-top: 0; }
-  .ev .w { font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
-  .ev .w .what { font-weight: 600; }
-  .ev.plan .w .what { font-weight: 400; }
-  .ev .tm { font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .ev .c, .ev .b { grid-column: 1 / -1; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
-  .empty { padding: 16px 0 4px; color: var(--secondary-text-color); }
+  /* the timeline: day bands, then one row per event on a rail of device icons */
+  .hl { background: var(--ha-card-background, var(--card-background-color)); border-radius: 12px; padding: 0 0 4px; color: var(--primary-text-color); overflow: hidden; }
+  .hl h3 { font-size: 14px; line-height: 20px; font-weight: 700; margin: 0; padding: 10px 16px; color: var(--secondary-text-color);
+           background: rgba(var(--rgb-primary-text-color, 95,99,104), .06); }
+  .hl ol { list-style: none; margin: 0; padding: 4px 0; }
+  .ev { position: relative; }
+  .ev::before { content: ""; position: absolute; left: 31px; top: 0; bottom: 0; width: 2px; background: var(--divider-color); }
+  .ev:first-child::before { top: 24px; }
+  .ev:last-child::before { bottom: calc(100% - 24px); }
+  .ev:only-child::before { display: none; }
+  .evb { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; column-gap: 12px; align-items: start; width: 100%; box-sizing: border-box;
+         padding: 8px 12px 8px 16px; min-height: 48px; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+  button.evb { cursor: pointer; }
+  button.evb:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  .mk { grid-row: 1 / span 3; position: relative; z-index: 1; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; box-sizing: border-box;
+        background: var(--ha-card-background, var(--card-background-color)); border: 1px solid var(--divider-color); color: var(--secondary-text-color); --mdc-icon-size: 18px; }
+  .ev.alert .mk { border-color: var(--error-color); color: var(--error-color); }
+  .ev.plan .mk { border-style: dashed; }
+  .ev .top { grid-column: 2; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; min-width: 0; }
+  .ev .pl { font-size: 14px; line-height: 20px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ev .tm { flex: none; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ev .w { grid-column: 2; font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+  .ev .w .what { font-weight: 400; } /* one bold line per row: the device; the change reads as its state */
+  .ev.plan .w .what { color: var(--secondary-text-color); }
+  .ev .c, .ev .b { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
+  .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
+  .empty { padding: 16px; margin: 0; color: var(--secondary-text-color); }
 `;
-var flagHtml = (r) => r.flag ? `<span class="lbl ${r.tone}">${r.tone === "alert" ? "⚠ " : ""}${esc3(r.flag)}</span>` : "";
-function renderHistoryButton(items, now, name, go, status) {
-  const short = shortSources(items.map((i) => i.entry.source ?? "").filter(Boolean));
+var flagHtml = (r) => r.flag ? `<span class="lbl ${r.tone}">${r.tone === "alert" ? "⚠ " : ""}${esc(r.flag)}</span>` : "";
+function markerIcon(r, m) {
+  if (r.tone === "alert")
+    return "mdi:alert-outline";
+  if (m.type === "light")
+    return /^(Turned off|Went offline)/.test(r.what) ? "mdi:lightbulb-outline" : "mdi:lightbulb";
+  if (m.type === "purifier")
+    return "mdi:air-purifier";
+  return "mdi:history";
+}
+function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
   if (status) {
     const real = items.filter((i) => i.kind !== "plan");
     const r = real[0] ? describe(real[0]) : undefined;
     const alert = r?.tone === "alert";
     const why = !r ? "" : alert ? `⚠ ${r.what} not applied` : r.tone === "waiting" ? `${r.what} requested, waiting…` : r.cause.text || r.what;
-    const label = [`Status: ${status.text}`, r ? summary(real, now, short) : "", go ? `Opens ${name}` : ""].filter(Boolean).join(". ");
+    const label = [`Status: ${status.text}`, r ? summary(real, now) : "", go ? `Opens ${name}` : ""].filter(Boolean).join(". ");
     const tag = go ? "button" : "div";
-    return `<${tag} class="hb${status.on ? " on" : ""}${alert ? " alert" : ""}${go ? "" : " ro"}"${go ? ` data-go="${esc3(go)}"` : ' role="group"'} aria-label="${esc3(label)}"><span class="ic"><ha-icon icon="${alert ? "mdi:alert-outline" : "mdi:air-purifier"}"></ha-icon></span><span class="tx"><span class="r1"><span class="tn">Status</span></span><span class="one">${esc3(status.text)}</span>${r ? `<span class="sub2${alert ? " alert" : ""}"><span class="why">${esc3(why)}</span><span class="when">&nbsp;· ${esc3(relative(r.time, now))}</span></span>` : ""}</span>${go ? '<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon>' : ""}</${tag}>`;
+    return `<${tag} class="hb${status.on ? " on" : ""}${alert ? " alert" : ""}${go ? "" : " ro"}"${go ? ` data-go="${esc(go)}"` : ' role="group"'} aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${alert ? "mdi:alert-outline" : "mdi:air-purifier"}"></ha-icon></span><span class="tx"><span class="r1"><span class="tn">Status</span></span><span class="one">${esc(status.text)}</span>${r ? `<span class="sub2${alert ? " alert" : ""}"><span class="why">${esc(why)}</span><span class="when">&nbsp;· ${esc(relative(r.time, now))}</span></span>` : ""}</span>${go ? '<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon>' : ""}</${tag}>`;
   }
-  const r = items[0] ? describe(items[0]) : undefined;
-  const label = `${name}. ${summary(items, now, short)}`;
+  const i = items[0];
+  const r = i ? describe(i) : undefined;
+  const label = `${name}. ${summary(items, now, metaOf)}`;
   let body;
-  if (!r)
-    body = `<span class="r1"><span class="tn">${esc3(name)}</span></span><span class="one">No changes recorded yet</span>`;
+  if (!i || !r)
+    body = `<span class="r1"><span class="tn">${esc(name)}</span></span><span class="one">No changes recorded yet</span>`;
   else {
     const why = r.tone === "plan" ? [r.cause.text, "not sent"].filter(Boolean).join(" · ") : r.cause.text || r.by;
-    const sub = [r.source ? `<span class="rm">${esc3(short(r.source))}</span>` : "", why ? esc3(why) : ""].filter(Boolean).join(" · ");
-    body = `<span class="r1"><span class="tn">${esc3(name)}</span><span class="tm">${esc3(relative(r.time, now))}</span></span><span class="one">${flagHtml(r)}<span class="what">${esc3(r.what)}</span></span>${sub ? `<span class="sub">${sub}</span>` : ""}`;
+    const where = placeOf(metaOf(i));
+    const sub = [where ? `<span class="rm">${esc(where)}</span>` : "", why ? esc(why) : ""].filter(Boolean).join(" · ");
+    body = `<span class="r1"><span class="tn">${esc(name)}</span><span class="tm">${esc(relative(r.time, now))}</span></span><span class="one">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${sub ? `<span class="sub">${sub}</span>` : ""}`;
   }
-  return `<button class="hb ${r?.tone ?? ""}" data-go="${esc3(go)}" aria-label="${esc3(label)}"><span class="ic"><ha-icon icon="${r?.tone === "alert" ? "mdi:alert-outline" : "mdi:history"}"></ha-icon></span><span class="tx">${body}</span></button>`;
+  return `<button class="hb ${r?.tone ?? ""}" data-go="${esc(go)}" aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${r?.tone === "alert" ? "mdi:alert-outline" : "mdi:history"}"></ha-icon></span><span class="tx">${body}</span></button>`;
 }
-function renderRow(i, room) {
+function renderRow(i, m, withRoom = true) {
   const r = describe(i);
-  const c = [room ? `<span class="rm">${esc3(room)}</span>` : "", r.cause.text ? esc3(r.cause.text) : ""].filter(Boolean).join(" · ");
+  const place = placeOf(m, withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
-  return `<li class="ev ${r.tone}"><span class="w">${flagHtml(r)}<span class="what">${esc3(r.what)}</span></span><span class="tm">${esc3(clock(r.time))}</span>${c ? `<span class="c">${c}</span>` : ""}${b ? `<span class="b">${esc3(b)}</span>` : ""}</li>`;
+  const spoken = [place, r.flag, r.what.replace(/ → /g, " to "), r.cause.text, b, clock(r.time)].filter(Boolean).join(". ");
+  const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(clock(r.time))}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${b ? `<span class="b">${esc(b)}</span>` : ""}`;
+  const row = m.entity ? `<button class="evb" data-go="more-info:${esc(m.entity)}" aria-label="${esc(spoken)}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>` : `<div class="evb">${inner}</div>`;
+  return `<li class="ev ${r.tone}">${row}</li>`;
 }
-function renderRows(items, now, roomOf, title) {
+function dayHeading(ms, now) {
+  const date = new Date(ms).toLocaleDateString([], { month: "long", day: "numeric" });
+  const d = day(ms, now);
+  return d === "Today" || d === "Yesterday" ? `${d} · ${date}` : `${new Date(ms).toLocaleDateString([], { weekday: "long" })} · ${date}`;
+}
+function renderRows(items, now, metaOf, title, withRoom = true) {
   let html = "";
   let last = "";
   for (const i of items) {
-    const d = day(describe(i).time, now);
+    const d = dayHeading(describe(i).time, now);
     if (d !== last) {
-      html += `${last ? "</ol>" : ""}<h3>${esc3(d)}</h3><ol>`;
+      html += `${last ? "</ol>" : ""}<h3>${esc(d)}</h3><ol>`;
       last = d;
     }
-    html += renderRow(i, roomOf(i));
+    html += renderRow(i, metaOf(i), withRoom);
   }
-  return `<div class="hl" aria-label="${esc3(title)}">${html}</ol></div>`;
+  return `<div class="hl" aria-label="${esc(title)}">${html}</ol></div>`;
 }
-function renderHistoryList(items, now, title) {
+function renderHistoryList(items, now, title, metaOf = noMeta) {
   if (!items.length)
     return `<div class="hl"><p class="empty">No changes recorded yet.</p></div>`;
-  const short = shortSources(items.map((i) => i.entry.source ?? "").filter(Boolean));
-  return renderRows(items, now, (i) => i.entry.source ? short(i.entry.source) : "", title);
+  return renderRows(items, now, metaOf, title);
 }
 
 // src/activity.ts
-var esc4 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var SHOW = [
   ["all", "Everything"],
   ["problems", "Problems"],
@@ -814,16 +875,15 @@ var activityCss = `
   .res { display: flex; justify-content: space-between; align-items: center; min-height: 44px; padding: 0 4px; font-size: 14px; color: var(--secondary-text-color); }
   .res[hidden] { display: none; }
   .res button { font: inherit; font-size: 14px; font-weight: 600; color: var(--primary-color); background: none; border: 0; min-height: 44px; padding: 0 4px; cursor: pointer; }
-  .ev .c .rm { color: var(--primary-text-color); font-weight: 500; }
-  .none { padding: 24px 8px 16px; margin: 0; text-align: center; color: var(--secondary-text-color); font-size: 16px; line-height: 22px; }
+  .none { padding: 24px 16px 16px; margin: 0; text-align: center; color: var(--secondary-text-color); font-size: 16px; line-height: 22px; }
   .none b { display: block; color: var(--primary-text-color); font-size: 17px; margin-bottom: 4px; }
   .none button { margin-top: 8px; font: inherit; font-size: 16px; font-weight: 600; color: var(--primary-color); background: none; border: 0; min-height: 44px; cursor: pointer; }
 `;
 function renderControls(f, rooms) {
   const roomName = rooms.find((r) => slug(r) === f.room) ?? "";
   const showName = SHOW.find(([k]) => k === f.show)[1];
-  const sel = (key, label, opts, cur, shown, set) => `<label class="pb${set ? " set" : ""}"><span class="pl">${label}</span><span class="pv">${esc4(shown)}</span><ha-icon icon="mdi:chevron-down"></ha-icon><select data-f="${key}" aria-label="${label}">${opts.map(([v, t]) => `<option value="${esc4(v)}"${v === cur ? " selected" : ""}>${esc4(t)}</option>`).join("")}</select></label>`;
-  return `<div class="flt" role="search"><label class="srch"><ha-icon icon="mdi:magnify"></ha-icon><input type="search" placeholder="Search" aria-label="Search activity" enterkeyhint="search" autocomplete="off" value="${esc4(f.q)}" data-f="q"></label><div class="pick">${sel("room", "Room", [["", "All rooms"], ...rooms.map((r) => [slug(r), r])], f.room, roomName || "All rooms", !!f.room)}${sel("show", "Show", SHOW, f.show, showName, f.show !== "all")}</div></div>`;
+  const sel = (key, label, opts, cur, shown, set) => `<label class="pb${set ? " set" : ""}"><span class="pl">${label}</span><span class="pv">${esc(shown)}</span><ha-icon icon="mdi:chevron-down"></ha-icon><select data-f="${key}" aria-label="${label}">${opts.map(([v, t]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+  return `<div class="flt" role="search"><label class="srch"><ha-icon icon="mdi:magnify"></ha-icon><input type="search" placeholder="Search" aria-label="Search activity" enterkeyhint="search" autocomplete="off" value="${esc(f.q)}" data-f="q"></label><div class="pick">${sel("room", "Room", [["", "All rooms"], ...rooms.map((r) => [slug(r), r])], f.room, roomName || "All rooms", !!f.room)}${sel("show", "Show", SHOW, f.show, showName, f.show !== "all")}</div></div>`;
 }
 function renderResults(all, now, f, rooms, metaOf, days = 10) {
   const items = all.filter((i) => matches(i, f, metaOf));
@@ -834,13 +894,9 @@ function renderResults(all, now, f, rooms, metaOf, days = 10) {
     const roomName = rooms.find((r) => slug(r) === f.room) ?? "";
     const what = f.show === "all" ? "activity" : showName.toLowerCase();
     const head = `No ${what}${roomName ? ` in ${roomName}` : ""}${f.q ? ` matching “${f.q}”` : ""}`;
-    return `${res}<div class="hl"><p class="none" role="status"><b>${esc4(head)}</b>in the last ${days} days.${filtered ? `<br><button data-f="clear">Clear filters</button>` : ""}</p></div>`;
+    return `${res}<div class="hl"><p class="none" role="status"><b>${esc(head)}</b>in the last ${days} days.${filtered ? `<br><button data-f="clear">Clear filters</button>` : ""}</p></div>`;
   }
-  const where = (i) => {
-    const m = metaOf(i);
-    return [f.room ? "" : m.room, m.device].filter(Boolean).join(" · ");
-  };
-  return res + renderRows(items, now, where, "Activity");
+  return res + renderRows(items, now, metaOf, "Activity", !f.room);
 }
 
 // src/home-glass-card.ts
@@ -893,11 +949,10 @@ var css = `
     .room, .w { box-shadow: none; border: 1px solid currentColor; }
   }
 `;
-var esc5 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var header = (h) => h.kind === "alert" ? `<span class="chip ${h.level}">${h.level === "warning" ? "Warning" : "Caution"}</span>` : h.kind === "offline" ? `<span class="chip offline">Sensor offline</span>` : `<span class="quiet">Air ${h.grade}</span>`;
 var well = (r) => {
   const lit = r.level === "caution" || r.level === "warning";
-  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc5(r.value)}</span>${r.unit ? `<span class="u">${esc5(r.unit)}</span>` : ""}</span></div></div>`;
+  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc(r.value)}</span>${r.unit ? `<span class="u">${esc(r.unit)}</span>` : ""}</span></div></div>`;
 };
 var row = (cls, rs) => rs.length ? `<div class="row ${cls}" style="--n:${rs.length}">${rs.map(well).join("")}</div>` : "";
 
@@ -970,14 +1025,12 @@ class HomeGlassCard extends HTMLElement {
     this.renderLog(redrawControls);
   }
   rooms() {
-    return [...new Set(this.logsOf().map((l) => l.room ?? l.label))].sort((a, b) => a.localeCompare(b));
+    return [...new Set(this.logsOf().map((l) => l.room ?? l.label ?? ""))].sort((a, b) => a.localeCompare(b));
   }
   renderLog(redrawControls) {
     const c = this.config;
     const out = this.root.querySelector(".out");
-    const meta = new Map(this.logsOf().map((l) => [l.label, { room: l.room ?? l.label, device: l.device ?? "", type: l.type ?? "" }]));
-    const none = { room: "", device: "", type: "" };
-    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), (i) => meta.get(i.entry.source ?? "") ?? none, Math.round((c.hours ?? 240) / 24));
+    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), this.metaOf(), Math.round((c.hours ?? 240) / 24));
     if (!out || redrawControls) {
       const focused = this.root.activeElement;
       const key = focused?.dataset?.f;
@@ -1030,7 +1083,12 @@ class HomeGlassCard extends HTMLElement {
   historyItems() {
     const c = this.config;
     const multi = c.layout === "home" || !!c.logs?.length;
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), Date.now());
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined)), Date.now());
+  }
+  metaOf() {
+    const by = new Map(this.logsOf().map((l) => [l.entity, { room: l.room ?? l.label ?? "", device: l.device ?? "", type: l.type ?? "", entity: l.target }]));
+    const none = { room: "", device: "", type: "" };
+    return (i) => by.get(i.entry.source ?? "") ?? none;
   }
   activityHtml() {
     const a = this.config?.activity;
@@ -1041,9 +1099,9 @@ class HomeGlassCard extends HTMLElement {
     if (a.show === "problems") {
       const p = openProblem(items, now, a.problem_hours ?? 24);
       const to = a.problems_path ?? a.path;
-      return p ? renderHistoryButton([p], now, a.name ?? "Activity log", to ? "path:" + to : "") : "";
+      return p ? renderHistoryButton([p], now, a.name ?? "Activity log", to ? "path:" + to : "", undefined, this.metaOf()) : "";
     }
-    return renderHistoryButton(items, now, a.name ?? "Activity log", a.path ? "path:" + a.path : "");
+    return renderHistoryButton(items, now, a.name ?? "Activity log", a.path ? "path:" + a.path : "", undefined, this.metaOf());
   }
   statusText() {
     const c = this.config;
@@ -1104,7 +1162,7 @@ class HomeGlassCard extends HTMLElement {
     }
     const now = Date.now();
     const items = this.historyItems();
-    this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log") : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())}`;
+    this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())}`;
   }
   setConfig(config) {
     this.config = validate(config);
@@ -1213,7 +1271,7 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     const rooms = view(config, hass.states);
-    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc5(spoken(r.label))}"><div class="hd"><span class="nm">${esc5(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
+    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc(spoken(r.label))}"><div class="hd"><span class="nm">${esc(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
   }
   getCardSize() {
     if (this.config?.layout === "nav")

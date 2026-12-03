@@ -1,10 +1,15 @@
+import { esc } from "./util";
 // layout: history — an append-only event log kept in a text helper (each value = one JSON entry; the helper's
 // recorded history is the log). Data and presentation are separate: entries hold facts only (what was asked,
 // what was observed, why); everything shown — "→", "waiting…", "not applied", times — is derived here.
 //
 // Entry kinds (keys kept short to fit a 255-char input_text):
 //   command: {"t":"cmd","req":"Turbo","why":"PM2.5 32 µg/m³ ≥ EU limit 25","by":"Purifiers follow PM2.5","at":…}
-//   change:  {"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","why":"Winix Auto (odor)","at":…}
+//   change:  {"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","src":"winix_auto","at":…}
+//            {"t":"chg","from":"off","to":100,"src":"outside","scene":"Concentrate","at":…}   (a light: level 0–100 %)
+//            src (the cause, a code; the card words it): user (+who), automation / script (+name), ha, outside,
+//            winix_auto, winix_unit, offline, online, "" (the result of a command just before). Older entries carry
+//            the cause as text in "why" instead; both are read.
 //   plan:    {"t":"plan","req":"Turbo","why":"PM2.5 105 µg/m³ ≥ 37.5","by":"Air control (shadow)","at":…}
 //            (what a controller WOULD do; nothing was sent, so it is never paired with a change)
 // "at" (epoch seconds) only makes consecutive identical entries distinct; the event time is the recorded time.
@@ -18,7 +23,7 @@ export interface RawState {
 // `source` (e.g. "Living Room purifier") is presentation context added when several logs are merged; not stored.
 export type Entry =
   | { kind: "cmd"; time: number; req: string; why: string; by: string; source?: string }
-  | { kind: "chg"; time: number; from: string; to: string; why: string; source?: string }
+  | { kind: "chg"; time: number; from: string; to: string; why: string; src?: string; who?: string; name?: string; scene?: string; source?: string }
   | { kind: "plan"; time: number; req: string; why: string; by: string; source?: string };
 
 export type Status = "applied" | "waiting" | "not-applied";
@@ -41,8 +46,19 @@ export function parseEntries(rows: RawState[], source?: string): Entry[] {
       continue;
     }
     const str = (k: string) => (typeof v[k] === "string" ? (v[k] as string) : "");
+    // a device state: text as written, a number is a light level (%), "off" / "offline" are words to capitalise
+    const level = (k: string) => {
+      const x = v[k];
+      if (typeof x === "number") return `${Math.round(x)}%`;
+      if (x === "off" || x === "offline" || x === "on") return x[0]!.toUpperCase() + x.slice(1);
+      return typeof x === "string" ? x : "";
+    };
     if (v.t === "cmd" && str("req")) out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), source });
-    else if (v.t === "chg" && str("to")) out.push({ kind: "chg", time, from: str("from"), to: str("to"), why: str("why"), source });
+    else if (v.t === "chg" && level("to")) {
+      const c: Extract<Entry, { kind: "chg" }> = { kind: "chg", time, from: level("from"), to: level("to"), why: str("why"), source };
+      if (typeof v.src === "string") Object.assign(c, { src: v.src, who: str("who"), name: str("name"), scene: str("scene") });
+      out.push(c);
+    }
     else if (v.t === "plan" && str("req")) out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), source });
   }
   return out.sort((a, b) => a.time - b.time);
@@ -79,7 +95,6 @@ export function setMe(name: string) {
   ME = name;
 }
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const cap = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
 
 /** "2 min ago" for buttons; the list uses clock times under day headings. Floor, so 59 min never reads "1 h". */
@@ -147,11 +162,32 @@ export function diffActivity(from: string, to: string): string {
 
 // ---- why ----
 
-export type CauseKind = "auto" | "unit" | "person" | "automation" | "plan" | "connection" | "other" | "none";
+export type CauseKind = "auto" | "unit" | "person" | "automation" | "outside" | "plan" | "connection" | "other" | "none";
 export interface Cause {
   kind: CauseKind;
   label: string; // who/what acted, short
   text: string; // the visible cause line
+}
+
+/** The cause of an observed change: from its code (src) when it has one, else from older entries' text (why). */
+export function causeOf(c: Extract<Entry, { kind: "chg" }>): Cause {
+  if (c.src === undefined) return classifyCause(c.why);
+  const scene = c.scene && !["Off", "Offline"].includes(c.to) ? `Scene ${c.scene} · ` : "";
+  const who = c.who && ME && c.who === ME ? "You" : c.who || "Someone";
+  const base: Record<string, Cause> = {
+    user: { kind: "person", label: who, text: `${who} in Home Assistant` },
+    automation: { kind: "automation", label: "Automation", text: `Automation: ${c.name}` },
+    script: { kind: "automation", label: "Script", text: `Script: ${c.name}` },
+    ha: { kind: "automation", label: "Home Assistant", text: "Home Assistant" },
+    outside: { kind: "outside", label: "Outside Home Assistant", text: "Hue app, Apple Home or Siri" },
+    winix_auto: { kind: "auto", label: "Winix Auto", text: "Winix Auto (odor)" },
+    winix_unit: { kind: "unit", label: "Winix app or unit", text: "Winix app or unit" },
+    offline: { kind: "connection", label: "Connection", text: "Power or connection lost" },
+    online: { kind: "connection", label: "Connection", text: c.to === "100%" ? "Power restored (bulbs come back at full brightness)" : "" },
+    "": { kind: "none", label: "", text: "" },
+  };
+  const k = base[c.src] ?? { kind: "other", label: "", text: cap(c.src) };
+  return scene ? { ...k, text: scene + k.text } : k;
 }
 
 /** Classify an observed change's stored `why`. Unknown text is shown as written (capitalised), never mislabelled. */
@@ -190,7 +226,7 @@ export function describe(i: Item): Row {
   }
   if (i.kind === "chg") {
     const c = i.entry;
-    return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: classifyCause(c.why), by: "", note: "", time: c.time, source: c.source };
+    return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", time: c.time, source: c.source };
   }
   const c = i.entry;
   const cause: Cause = { kind: "automation", label: "Automation", text: cap(c.why) };
@@ -223,22 +259,28 @@ export function openProblem(items: Item[], now: number, hours = 24): Item | unde
   return undefined;
 }
 
-/** "Living Room purifier" → "Living Room" when every merged label ends with the same word. */
-export function shortSources(labels: string[]): (l: string) => string {
-  const words = labels.map((l) => l.split(" "));
-  const last = words[0]?.[words[0].length - 1];
-  const common = new Set(labels).size > 1 && !!last && words.every((w) => w.length > 1 && w[w.length - 1] === last);
-  return (l) => (common ? l.slice(0, -(last!.length + 1)) : l);
+/** Where an item happened and on what — from the log it came from (card config), never from the entry. */
+export interface Meta {
+  room: string;
+  device: string; // e.g. "Front door"; "" when there's nothing to add to the room
+  type: string; // "light", "purifier", …
+  entity?: string; // the device itself: tapping a row opens it
 }
+export type MetaOf = (i: Item) => Meta;
+const NO_META: Meta = { room: "", device: "", type: "" };
+export const noMeta: MetaOf = () => NO_META;
+
+/** "Front door · Hallway" (room left out when the list is already one room). */
+export const placeOf = (m: Meta, withRoom = true) => [m.device, withRoom ? m.room : ""].filter(Boolean).join(" · ");
 
 /** Plain sentences for the newest item: the button's accessible name (no symbols that read badly). */
-export function summary(items: Item[], now: number, short: (l: string) => string = (l) => l): string {
+export function summary(items: Item[], now: number, metaOf: MetaOf = noMeta): string {
   const i = items[0];
   if (!i) return "No changes recorded yet";
   const r = describe(i);
   const what = r.what.replace(/ → /g, " to ");
   const head = r.tone === "plan" ? `Plan, not sent: ${what}` : r.tone === "alert" ? `${what} not applied` : r.tone === "waiting" ? `${what} requested, waiting` : what;
-  return [r.source ? short(r.source) : "", head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ");
+  return [placeOf(metaOf(i)), head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ");
 }
 
 export const historyCss = `
@@ -255,7 +297,8 @@ export const historyCss = `
   .hb .r1 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .hb .tn { font-size: 14px; line-height: 20px; font-weight: 600; }
   .hb .tm { font-size: 13px; line-height: 20px; color: var(--secondary-text-color); white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .hb .chev { color: var(--secondary-text-color); --mdc-icon-size: 20px; flex: none; margin-right: -4px; }
+  .chev { color: var(--secondary-text-color); --mdc-icon-size: 20px; flex: none; }
+  .hb .chev { margin-right: -4px; }
   .hb .one { font-size: 16px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hb .sub { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hb .sub2 { display: flex; min-width: 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
@@ -269,20 +312,44 @@ export const historyCss = `
          border: 1px solid var(--divider-color); color: var(--secondary-text-color); white-space: nowrap; }
   .lbl.plan { border-style: dashed; }
   .lbl.alert { border-color: var(--error-color); color: var(--error-color); }
-  .hl { background: var(--ha-card-background, var(--card-background-color)); border-radius: 12px; padding: 4px 16px 12px; color: var(--primary-text-color); }
-  .hl h3 { font-size: 14px; line-height: 20px; font-weight: 700; margin: 12px 0 4px; color: var(--secondary-text-color); }
-  .hl ol { list-style: none; margin: 0; padding: 0; }
-  .ev { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
-  .ev:first-child { border-top: 0; }
-  .ev .w { font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
-  .ev .w .what { font-weight: 600; }
-  .ev.plan .w .what { font-weight: 400; }
-  .ev .tm { font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .ev .c, .ev .b { grid-column: 1 / -1; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
-  .empty { padding: 16px 0 4px; color: var(--secondary-text-color); }
+  /* the timeline: day bands, then one row per event on a rail of device icons */
+  .hl { background: var(--ha-card-background, var(--card-background-color)); border-radius: 12px; padding: 0 0 4px; color: var(--primary-text-color); overflow: hidden; }
+  .hl h3 { font-size: 14px; line-height: 20px; font-weight: 700; margin: 0; padding: 10px 16px; color: var(--secondary-text-color);
+           background: rgba(var(--rgb-primary-text-color, 95,99,104), .06); }
+  .hl ol { list-style: none; margin: 0; padding: 4px 0; }
+  .ev { position: relative; }
+  .ev::before { content: ""; position: absolute; left: 31px; top: 0; bottom: 0; width: 2px; background: var(--divider-color); }
+  .ev:first-child::before { top: 24px; }
+  .ev:last-child::before { bottom: calc(100% - 24px); }
+  .ev:only-child::before { display: none; }
+  .evb { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; column-gap: 12px; align-items: start; width: 100%; box-sizing: border-box;
+         padding: 8px 12px 8px 16px; min-height: 48px; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+  button.evb { cursor: pointer; }
+  button.evb:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  .mk { grid-row: 1 / span 3; position: relative; z-index: 1; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; box-sizing: border-box;
+        background: var(--ha-card-background, var(--card-background-color)); border: 1px solid var(--divider-color); color: var(--secondary-text-color); --mdc-icon-size: 18px; }
+  .ev.alert .mk { border-color: var(--error-color); color: var(--error-color); }
+  .ev.plan .mk { border-style: dashed; }
+  .ev .top { grid-column: 2; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; min-width: 0; }
+  .ev .pl { font-size: 14px; line-height: 20px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ev .tm { flex: none; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ev .w { grid-column: 2; font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+  .ev .w .what { font-weight: 400; } /* one bold line per row: the device; the change reads as its state */
+  .ev.plan .w .what { color: var(--secondary-text-color); }
+  .ev .c, .ev .b { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
+  .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
+  .empty { padding: 16px; margin: 0; color: var(--secondary-text-color); }
 `;
 
 export const flagHtml = (r: Row) => (r.flag ? `<span class="lbl ${r.tone}">${r.tone === "alert" ? "⚠ " : ""}${esc(r.flag)}</span>` : "");
+
+/** The marker on the rail: what kind of device, and (for lights) on or off; problems get an alert sign. */
+export function markerIcon(r: Row, m: Meta): string {
+  if (r.tone === "alert") return "mdi:alert-outline";
+  if (m.type === "light") return /^(Turned off|Went offline)/.test(r.what) ? "mdi:lightbulb-outline" : "mdi:lightbulb";
+  if (m.type === "purifier") return "mdi:air-purifier";
+  return "mdi:history";
+}
 
 /** The live state of the device a Status button describes (formatted by HA, e.g. "On · Auto · Sleep speed"). */
 export interface StatusText {
@@ -293,18 +360,16 @@ export interface StatusText {
 /**
  * The activity button: name + time, what changed (flag first), then where · why.
  * With `status` it is the device's Status tile: the current state, then why it is so and since when (plans skipped:
- * a plan can't explain the current state); "name ›" says where a tap goes.
+ * a plan can't explain the current state); the chevron says a tap opens the log.
  */
-export function renderHistoryButton(items: Item[], now: number, name: string, go: string, status?: StatusText): string {
-  const short = shortSources(items.map((i) => i.entry.source ?? "").filter(Boolean));
+export function renderHistoryButton(items: Item[], now: number, name: string, go: string, status?: StatusText, metaOf: MetaOf = noMeta): string {
   if (status) {
     const real = items.filter((i) => i.kind !== "plan");
     const r = real[0] ? describe(real[0]) : undefined;
     const alert = r?.tone === "alert";
     const why = !r ? "" : alert ? `⚠ ${r.what} not applied` : r.tone === "waiting" ? `${r.what} requested, waiting…` : r.cause.text || r.what;
-    // the name is spoken ("Opens Activity log"), not shown: the chevron says it opens something; without `go` it is a
-    // plain status display (not a button)
-    const label = [`Status: ${status.text}`, r ? summary(real, now, short) : "", go ? `Opens ${name}` : ""].filter(Boolean).join(". ");
+    // the name is spoken ("Opens Activity log"), not shown; without `go` it is a plain status display (not a button)
+    const label = [`Status: ${status.text}`, r ? summary(real, now) : "", go ? `Opens ${name}` : ""].filter(Boolean).join(". ");
     const tag = go ? "button" : "div";
     return `<${tag} class="hb${status.on ? " on" : ""}${alert ? " alert" : ""}${go ? "" : " ro"}"${go ? ` data-go="${esc(go)}"` : ' role="group"'} aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${
       alert ? "mdi:alert-outline" : "mdi:air-purifier"
@@ -312,13 +377,15 @@ export function renderHistoryButton(items: Item[], now: number, name: string, go
       r ? `<span class="sub2${alert ? " alert" : ""}"><span class="why">${esc(why)}</span><span class="when">&nbsp;· ${esc(relative(r.time, now))}</span></span>` : ""
     }</span>${go ? '<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon>' : ""}</${tag}>`;
   }
-  const r = items[0] ? describe(items[0]) : undefined;
-  const label = `${name}. ${summary(items, now, short)}`;
+  const i = items[0];
+  const r = i ? describe(i) : undefined;
+  const label = `${name}. ${summary(items, now, metaOf)}`;
   let body: string;
-  if (!r) body = `<span class="r1"><span class="tn">${esc(name)}</span></span><span class="one">No changes recorded yet</span>`;
+  if (!i || !r) body = `<span class="r1"><span class="tn">${esc(name)}</span></span><span class="one">No changes recorded yet</span>`;
   else {
     const why = r.tone === "plan" ? [r.cause.text, "not sent"].filter(Boolean).join(" · ") : r.cause.text || r.by;
-    const sub = [r.source ? `<span class="rm">${esc(short(r.source))}</span>` : "", why ? esc(why) : ""].filter(Boolean).join(" · ");
+    const where = placeOf(metaOf(i));
+    const sub = [where ? `<span class="rm">${esc(where)}</span>` : "", why ? esc(why) : ""].filter(Boolean).join(" · ");
     body = `<span class="r1"><span class="tn">${esc(name)}</span><span class="tm">${esc(relative(r.time, now))}</span></span><span class="one">${flagHtml(r)}<span class="what">${esc(
       r.what,
     )}</span></span>${sub ? `<span class="sub">${sub}</span>` : ""}`;
@@ -328,34 +395,50 @@ export function renderHistoryButton(items: Item[], now: number, name: string, go
   }"></ha-icon></span><span class="tx">${body}</span></button>`;
 }
 
-/** One row of a list: what (flag first) + clock; then where · why; then who asked · result. */
-export function renderRow(i: Item, room: string): string {
+/**
+ * One event on the timeline: device · room and the time, what changed (flag first), why, who asked · result.
+ * When the log knows its device, the row is a button that opens it (HA's more-info: controls and history).
+ */
+export function renderRow(i: Item, m: Meta, withRoom = true): string {
   const r = describe(i);
-  const c = [room ? `<span class="rm">${esc(room)}</span>` : "", r.cause.text ? esc(r.cause.text) : ""].filter(Boolean).join(" · ");
+  const place = placeOf(m, withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
-  return `<li class="ev ${r.tone}"><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span><span class="tm">${esc(clock(r.time))}</span>${
-    c ? `<span class="c">${c}</span>` : ""
-  }${b ? `<span class="b">${esc(b)}</span>` : ""}</li>`;
+  const spoken = [place, r.flag, r.what.replace(/ → /g, " to "), r.cause.text, b, clock(r.time)].filter(Boolean).join(". ");
+  const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(
+    clock(r.time),
+  )}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${
+    b ? `<span class="b">${esc(b)}</span>` : ""
+  }`;
+  const row = m.entity
+    ? `<button class="evb" data-go="more-info:${esc(m.entity)}" aria-label="${esc(spoken)}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`
+    : `<div class="evb">${inner}</div>`;
+  return `<li class="ev ${r.tone}">${row}</li>`;
 }
 
-/** Rows grouped by day, newest first. */
-export function renderRows(items: Item[], now: number, roomOf: (i: Item) => string, title: string): string {
+/** "Today · December 2", "Yesterday · December 1", "Monday · November 30". */
+export function dayHeading(ms: number, now: number): string {
+  const date = new Date(ms).toLocaleDateString([], { month: "long", day: "numeric" });
+  const d = day(ms, now);
+  return d === "Today" || d === "Yesterday" ? `${d} · ${date}` : `${new Date(ms).toLocaleDateString([], { weekday: "long" })} · ${date}`;
+}
+
+/** Rows grouped by day (a band per day), newest first. */
+export function renderRows(items: Item[], now: number, metaOf: MetaOf, title: string, withRoom = true): string {
   let html = "";
   let last = "";
   for (const i of items) {
-    const d = day(describe(i).time, now);
+    const d = dayHeading(describe(i).time, now);
     if (d !== last) {
       html += `${last ? "</ol>" : ""}<h3>${esc(d)}</h3><ol>`;
       last = d;
     }
-    html += renderRow(i, roomOf(i));
+    html += renderRow(i, metaOf(i), withRoom);
   }
   return `<div class="hl" aria-label="${esc(title)}">${html}</ol></div>`;
 }
 
 /** The whole log of one device (or several merged), newest first. */
-export function renderHistoryList(items: Item[], now: number, title: string): string {
+export function renderHistoryList(items: Item[], now: number, title: string, metaOf: MetaOf = noMeta): string {
   if (!items.length) return `<div class="hl"><p class="empty">No changes recorded yet.</p></div>`;
-  const short = shortSources(items.map((i) => i.entry.source ?? "").filter(Boolean));
-  return renderRows(items, now, (i) => (i.entry.source ? short(i.entry.source) : ""), title);
+  return renderRows(items, now, metaOf, title);
 }

@@ -40,10 +40,10 @@ import { openProblem } from "./history";
 test("results: the room is left out when one room is picked; empty state names the filter and offers Clear", () => {
   const rooms = ["Living Room", "Bedroom", "Andrew's Room"];
   const all = renderResults(items, now, parseFilter(""), rooms, roomOf);
-  expect(all).toContain('<span class="rm">Bedroom</span>');
+  expect(all).toContain('<span class="pl">Bedroom</span>');
   expect(all).toContain('class="res" role="status" hidden'); // no count line when nothing is filtered
   const one = renderResults(items, now, parseFilter("?room=living-room"), rooms, roomOf);
-  expect(one).not.toContain('class="rm"');
+  expect(one).toContain('<span class="pl"></span>'); // purifier rows in a one-room list: nothing to add
   expect(one).toContain("2 events");
   const none = renderResults(items, now, parseFilter("?room=bedroom&show=commands"), rooms, roomOf);
   expect(none).toContain("No commands in Bedroom");
@@ -83,6 +83,7 @@ test("lights: Show filters by device type; rows name the device next to the room
   expect(lights.filter((i) => matches(i, parseFilter("?q=front%20door"), meta))).toHaveLength(1);
   const html = renderResults(lights, n, parseFilter(""), ["Hallway", "Living Room"], meta);
   expect(html).toContain('<span class="what">Turned on · 100%</span>');
-  expect(html).toContain('<span class="rm">Hallway · Front door</span> · Scene Concentrate · outside Home Assistant');
-  expect(renderResults(lights, n, parseFilter("?room=hallway"), ["Hallway"], meta)).toContain('<span class="rm">Front door</span>');
+  expect(html).toContain('<span class="pl">Front door · Hallway</span>');
+  expect(html).toContain('mdi:lightbulb"');
+  expect(renderResults(lights, n, parseFilter("?room=hallway"), ["Hallway"], meta)).toContain('<span class="pl">Front door</span>');
 });

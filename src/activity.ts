@@ -1,8 +1,8 @@
 // mode: log — one house-wide activity log with search and two labelled menus (Room, Show). Filters live in the URL
 // (?room=living-room&show=problems&q=turbo), so other cards can link to the log already filtered.
-import { type Item, describe, historyCss, isProblem, renderRows } from "./history";
+import { type Item, type MetaOf, describe, historyCss, isProblem, renderRows } from "./history";
+import { esc } from "./util";
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export type Show = "all" | "problems" | "lights" | "purifiers" | "changes" | "commands" | "plans";
 export const SHOW: [Show, string][] = [
@@ -38,14 +38,6 @@ export function filterQuery(f: Filter): string {
   return s ? "?" + s : "";
 }
 export const isFiltered = (f: Filter) => !!(f.room || f.show !== "all" || f.q);
-
-/** Where an item happened and on what: from the log it came from (config), not from the entry. */
-export interface Meta {
-  room: string;
-  device: string; // shown in rows when set (e.g. "Front door"); "" when the room says it all
-  type: string; // "light", "purifier", …
-}
-export type MetaOf = (i: Item) => Meta;
 
 export function matches(i: Item, f: Filter, metaOf: MetaOf): boolean {
   const r = describe(i);
@@ -86,8 +78,7 @@ export const activityCss = `
   .res { display: flex; justify-content: space-between; align-items: center; min-height: 44px; padding: 0 4px; font-size: 14px; color: var(--secondary-text-color); }
   .res[hidden] { display: none; }
   .res button { font: inherit; font-size: 14px; font-weight: 600; color: var(--primary-color); background: none; border: 0; min-height: 44px; padding: 0 4px; cursor: pointer; }
-  .ev .c .rm { color: var(--primary-text-color); font-weight: 500; }
-  .none { padding: 24px 8px 16px; margin: 0; text-align: center; color: var(--secondary-text-color); font-size: 16px; line-height: 22px; }
+  .none { padding: 24px 16px 16px; margin: 0; text-align: center; color: var(--secondary-text-color); font-size: 16px; line-height: 22px; }
   .none b { display: block; color: var(--primary-text-color); font-size: 17px; margin-bottom: 4px; }
   .none button { margin-top: 8px; font: inherit; font-size: 16px; font-weight: 600; color: var(--primary-color); background: none; border: 0; min-height: 44px; cursor: pointer; }
 `;
@@ -124,10 +115,5 @@ export function renderResults(all: Item[], now: number, f: Filter, rooms: string
     const head = `No ${what}${roomName ? ` in ${roomName}` : ""}${f.q ? ` matching “${f.q}”` : ""}`;
     return `${res}<div class="hl"><p class="none" role="status"><b>${esc(head)}</b>in the last ${days} days.${filtered ? `<br><button data-f="clear">Clear filters</button>` : ""}</p></div>`;
   }
-  // where: the room (left out when one room is picked), then the device when the room alone doesn't say it
-  const where = (i: Item) => {
-    const m = metaOf(i);
-    return [f.room ? "" : m.room, m.device].filter(Boolean).join(" · ");
-  };
-  return res + renderRows(items, now, where, "Activity");
+  return res + renderRows(items, now, metaOf, "Activity", !f.room); // one room picked: rows don't repeat it
 }

@@ -43,8 +43,9 @@ export interface CardConfig {
 
 /** One append-only log. `room` names where it is (filter key and row text); `label` is used when there's no room. */
 export interface LogConfig {
-  entity: string;
-  label: string; // unique per log
+  entity: string; // the log (an input_text helper)
+  label?: string; // older configs: where it is, when there's no room
+  target?: string; // the device the log is about (e.g. light.hallway_front_door): tapping a row opens it
   room?: string;
   device?: string; // shown in rows next to the room, e.g. "Front door" (a room with several lights)
   type?: string; // what kind of device: "light", "purifier" (the Show menu filters on it)
@@ -128,8 +129,8 @@ export interface RoomView {
 export function validate(config: unknown): CardConfig {
   const c = config as Partial<CardConfig> | undefined;
   if (c?.layout === "history") {
-    const multi = Array.isArray(c.logs) && c.logs.length && c.logs.every((l) => l && typeof l.entity === "string" && typeof l.label === "string");
-    if (!multi && (typeof c.entity !== "string" || !c.entity)) throw new Error("home-glass-card: layout history needs `entity` or `logs` (entity + label each)");
+    const multi = Array.isArray(c.logs) && c.logs.length && c.logs.every((l) => l && typeof l.entity === "string");
+    if (!multi && (typeof c.entity !== "string" || !c.entity)) throw new Error("home-glass-card: layout history needs `entity` or `logs` (an entity each)");
     return c as CardConfig;
   }
   if (c?.layout === "nav") {
