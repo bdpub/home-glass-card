@@ -106,34 +106,45 @@ log (10 days with HA's default recorder). Entries hold **data only**, everything
 {"t":"plan","req":"Turbo","why":"PM2.5 105 µg/m³ ≥ 37.5","by":"Air control (shadow)","at":1796250010}
 ```
 
-A **plan** is what a controller *would* do (e.g. one running in shadow mode): listed as "Plan: …", never paired.
+A **plan** is what a controller *would* do (e.g. one running in shadow mode): labelled "Plan", never paired.
 A **command** (what was asked, why, by whom) is paired with the first **change** observed within 2 minutes after
-it (its result); without one it shows *waiting…*, then *⚠ not applied*. `mode: button` shows the newest event
-("Auto · Low speed → Manual · Turbo · PM2.5 32 µg/m³ ≥ EU limit 25 · 2 min ago") and navigates to `path`;
-`mode: list` shows the whole log by day, newest first. Writers only ever append; nothing is edited or merged.
+it ("applied in 2 s"); without one it is labelled *Waiting…*, then *⚠ Not applied*. Writers only ever append.
 
-**Several logs, one view** (e.g. a house-wide Activity): give `logs` instead of `entity`. Each log stays its own;
-merging is presentation only. Every entry shows its label, and a command pairs only with a change from the same
-log.
+Rows say only what changed ("Low → Sleep speed", "Auto → Manual", "Went offline"), then where · why on a quiet second
+line, then who asked · the result. Clock times in lists, "2 min ago" on buttons; labels, never colour alone.
+
+- `mode: log` — the house-wide log: a search field and two labelled menus (**Room**, **Show**: Everything, Problems,
+  Changes, Commands, Plans). Filters live in the URL (`?room=living-room&show=problems&q=turbo`), so other cards can
+  link to it already filtered; tapping the current tab in the nav bar clears them.
+- `mode: button` — the newest event; tap goes to `path`. With `status` (an entity) it becomes that device's Status
+  tile: the current state (`status_content`, like a tile's `state_content`), then why it is so and since when.
+- `mode: list` — one log (or several merged) by day, newest first.
+
+Several logs: give `logs` instead of `entity`; each has a `label` and optionally a `room` (the filter key and the
+text shown in rows). Merging is presentation only, and a command pairs only with a change from the same log.
+
+```yaml
+type: custom:home-glass-card
+layout: history
+mode: log
+logs:
+  - {entity: input_text.winix_living_room_log, label: Living Room purifier, room: Living Room}
+  - {entity: input_text.winix_bedroom_log, label: Bedroom purifier, room: Bedroom}
+```
 
 ```yaml
 type: custom:home-glass-card
 layout: history
 mode: button
-name: Activity
-path: /my-home/activity
-logs:
-  - {entity: input_text.winix_living_room_log, label: Living Room purifier}
-  - {entity: input_text.winix_bedroom_log, label: Bedroom purifier}
+entity: input_text.winix_living_room_log
+status: fan.winix_living_room
+status_content: [state, preset_mode, airflow]
+name: Activity log
+path: /my-home/activity?room=living-room
 ```
 
-```yaml
-type: custom:home-glass-card
-layout: history
-mode: list            # or button (+ path)
-entity: input_text.winix_living_room_log
-name: Living Room purifier history
-```
+On the Home layout, `activity: {logs, show: problems, problems_path, problem_hours}` draws the Activity button only
+while a problem is unresolved (a command not applied, a device offline; default within 24 h).
 
 ## `layout: rooms` (default) — room detail
 

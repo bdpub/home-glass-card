@@ -308,7 +308,7 @@ describe("bottom tab bar (layout: nav)", () => {
   });
 });
 
-import { pairEntries, parseEntries, renderHistoryButton, renderHistoryList, summary } from "./history";
+import { pairEntries, parseEntries, renderHistoryButton, renderHistoryList, shortSources, summary } from "./history";
 
 describe("append-only purifier log (layout: history)", () => {
   const T0 = Date.UTC(2026, 11, 2, 20, 0, 0) / 1000; // epoch seconds, as HA's history returns
@@ -324,13 +324,13 @@ describe("append-only purifier log (layout: history)", () => {
     const items = pairEntries(parseEntries([cmd("Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", 100), chg("Auto · Low speed", "Manual · Turbo", "", 102)]), now);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "cmd", status: "applied" });
-    expect(summary(items, now)).toBe("Auto · Low speed → Manual · Turbo · PM2.5 32 µg/m³ ≥ EU limit 25 · 58 min ago");
+    expect(summary(items, now)).toBe("Turbo. PM2.5 32 µg/m³ ≥ EU limit 25. 58 min ago");
   });
   test("a command with no observed change: waiting within 2 minutes, then not applied", () => {
     const e = parseEntries([cmd("Turbo", "PM2.5 alert", 100)]);
     expect(pairEntries(e, (T0 + 160) * 1000)[0]).toMatchObject({ status: "waiting" });
     expect(pairEntries(e, (T0 + 300) * 1000)[0]).toMatchObject({ status: "not-applied" });
-    expect(summary(pairEntries(e, (T0 + 300) * 1000), (T0 + 300) * 1000)).toBe("⚠ Turbo not applied · 3 min ago");
+    expect(summary(pairEntries(e, (T0 + 300) * 1000), (T0 + 300) * 1000)).toBe("Turbo not applied. PM2.5 alert. 3 min ago");
   });
   test("a change long after a command is not its result; newest first", () => {
     const items = pairEntries(parseEntries([cmd("Auto", "PM2.5 8 µg/m³ < 10", 0), chg("Auto · Low speed", "Auto · Medium speed", "Winix Auto (odor)", 900)]), now);
@@ -339,13 +339,21 @@ describe("append-only purifier log (layout: history)", () => {
   });
   test("presentation: the button and the list say the same thing; labels and status words are visible", () => {
     const items = pairEntries(parseEntries([cmd("Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", 100), chg("Auto · Low speed", "Manual · Turbo", "", 102)]), now);
-    const btn = renderHistoryButton(items, now, "History", "path:/x");
+    const btn = renderHistoryButton(items, now, "Activity log", "path:/x");
     expect(btn).toContain('data-go="path:/x"');
-    expect(btn).toContain("Auto · Low speed → Manual · Turbo");
-    const list = renderHistoryList(items, now, "Living Room purifier history");
-    expect(list).toContain("Command: Turbo");
-    expect(list).toContain("Result 2 s later: Auto · Low speed → Manual · Turbo");
-    expect(renderHistoryList(pairEntries(parseEntries([cmd("Turbo", "x", 0)]), now), now, "h")).toContain("⚠ not applied");
+    expect(btn).toContain('<span class="what">Turbo</span>');
+    expect(btn).toContain("58 min ago");
+    const list = renderHistoryList(items, now, "Living Room purifier activity log");
+    expect(list).toContain('<span class="what">Turbo</span>');
+    expect(list).toContain("Purifiers follow PM2.5 · applied in 2 s");
+    const failed = renderHistoryList(pairEntries(parseEntries([cmd("Turbo", "x", 0)]), now), now, "h");
+    expect(failed).toContain('<span class="lbl alert">⚠ Not applied</span>');
+    // the Status tile: current state first, then why and when; a tap opens the log
+    const st = renderHistoryButton(items, now, "Activity log", "path:/x", { text: "On · Manual · Turbo", on: true });
+    expect(st).toContain('<span class="tn">Status</span>');
+    expect(st).toContain("On · Manual · Turbo");
+    expect(st).toContain("PM2.5 32 µg/m³ ≥ EU limit 25");
+    expect(st).toContain('aria-label="Status: On · Manual · Turbo. Turbo. PM2.5 32 µg/m³ ≥ EU limit 25. 58 min ago. Opens Activity log"');
     expect(renderHistoryList([], now, "h")).toContain("No changes recorded yet.");
   });
 });
@@ -360,10 +368,10 @@ describe("house-wide Activity (several logs merged)", () => {
     const items = pairEntries([...lr, ...br], now);
     expect(items.map((i) => i.kind)).toEqual(["chg", "cmd"]); // the bedroom change is not the living room command's result
     expect(items[1]).toMatchObject({ status: "not-applied" });
-    expect(summary(items, now)).toBe("Bedroom purifier: Auto · Low speed → Auto · Medium speed · Winix Auto (odor) · 58 min ago");
+    expect(summary(items, now, shortSources(["Living Room purifier", "Bedroom purifier"]))).toBe("Bedroom. Low → Medium speed. Winix Auto (odor). 58 min ago".replace(" → ", " to "));
     const list = renderHistoryList(items, now, "Activity");
-    expect(list).toContain('<span class="src">Bedroom purifier</span>');
-    expect(list).toContain('<span class="src">Living Room purifier</span>');
+    expect(list).toContain('<span class="rm">Bedroom</span> · Winix Auto (odor)');
+    expect(list).toContain('<span class="rm">Living Room</span>');
   });
   test("validate: logs (entity + label each) instead of entity", () => {
     expect(validate({ layout: "history", logs: [{ entity: "input_text.a", label: "A" }] }).layout).toBe("history");
@@ -392,8 +400,8 @@ describe("plan entries (a controller's shadow decisions)", () => {
     const items = pairEntries(e, now);
     expect(items.map((i) => i.kind)).toEqual(["chg", "plan"]);
     const list = renderHistoryList(items, now, "Activity log");
-    expect(list).toContain("Plan: Turbo");
-    expect(list).toContain("PM2.5 105 µg/m³ ≥ 37.5 · Air control (shadow)");
-    expect(summary(pairEntries(e.slice(0, 1), now), now)).toBe("Plan: Turbo · PM2.5 105 µg/m³ ≥ 37.5 · 8 min ago");
+    expect(list).toContain('<span class="lbl plan">Plan</span><span class="what">Turbo</span>');
+    expect(list).toContain("Air control (shadow) · not sent");
+    expect(summary(pairEntries(e.slice(0, 1), now), now)).toBe("Plan, not sent: Turbo. PM2.5 105 µg/m³ ≥ 37.5. 8 min ago");
   });
 });

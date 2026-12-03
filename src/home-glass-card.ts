@@ -4,11 +4,15 @@
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
 import { chem, homeCss, renderHome, renderSheet, spoken } from "./home-layout";
 import { hideTabs, navCss, releaseTabs, renderNav } from "./nav";
-import { type RawState, historyCss, pairEntries, parseEntries, renderHistoryButton, renderHistoryList } from "./history";
+import { type Item, type RawState, type StatusText, historyCss, openProblem, pairEntries, parseEntries, renderHistoryButton, renderHistoryList, setMe } from "./history";
+import { type Filter, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 
 interface Hass {
   states: States;
+  user?: { name?: string };
+  formatEntityState?: (stateObj: unknown) => string;
+  formatEntityAttributeValue?: (stateObj: unknown, attribute: string) => string;
   callWS?: <T>(msg: Record<string, unknown>) => Promise<T>;
   themes?: { darkMode?: boolean };
   callService?: (domain: string, service: string, data?: Record<string, unknown>) => Promise<unknown>;
@@ -97,12 +101,21 @@ class HomeGlassCard extends HTMLElement {
     super();
     // one click handler for every target: data-go = "path:/x" | "more-info:entity" | "run:script.x" | "sheet:limits" | "close:sheet" (nav tabs use path:)
     this.root.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest<HTMLElement>('[data-f="clear"]')) {
+        this.setFilter({ room: "", show: "all", q: "" }, true);
+        return;
+      }
       const go = (e.target as HTMLElement).closest<HTMLElement>("[data-go]")?.dataset.go;
       if (!go) return;
       const [kind, arg] = [go.slice(0, go.indexOf(":")), go.slice(go.indexOf(":") + 1)];
       if (kind === "path") {
         e.preventDefault(); // the tab bar uses real links (<a href>); navigate in-app instead of reloading
         if (this.config?.layout === "nav" && location.pathname === arg) {
+          if (location.search) {
+            // the current tab, filtered (e.g. the Activity log opened for one room): tapping it shows everything again
+            history.replaceState(history.state, "", arg);
+            window.dispatchEvent(new CustomEvent("location-changed"));
+          }
           window.scrollTo({ top: 0, behavior: "smooth" }); // iOS convention: tapping the current tab returns to its top
           return;
         }
@@ -124,6 +137,43 @@ class HomeGlassCard extends HTMLElement {
         void this._hass?.callService?.(arg.split(".")[0], "turn_on", { entity_id: arg });
       }
     });
+    // mode: log — the Room / Show menus and the search field
+    this.root.addEventListener("change", (e) => {
+      const el = e.target as HTMLSelectElement;
+      const key = el.dataset?.f;
+      if (key === "room" || key === "show") this.setFilter({ ...this.filter, [key]: el.value } as Filter, true);
+    });
+    this.root.addEventListener("input", (e) => {
+      const el = e.target as HTMLInputElement;
+      if (el.dataset?.f !== "q") return;
+      clearTimeout(this.typing);
+      this.typing = window.setTimeout(() => this.setFilter({ ...this.filter, q: el.value.trim() }, false), 150);
+    });
+  }
+
+  // ---- mode: log (filters live in the URL) ----
+  private filter: Filter = { room: "", show: "all", q: "" };
+  private typing?: number;
+  private isLog = () => this.config?.layout === "history" && this.config.mode === "log";
+  /** Apply a filter: the URL is replaced (not pushed), so Back leaves the log; controls redraw unless the user is typing. */
+  private setFilter(f: Filter, redrawControls: boolean) {
+    this.filter = f;
+    history.replaceState(history.state, "", location.pathname + filterQuery(f));
+    this.renderLog(redrawControls);
+  }
+  private rooms(): string[] {
+    return [...new Set(this.logsOf().map((l) => l.room ?? l.label))];
+  }
+  private renderLog(redrawControls: boolean) {
+    const c = this.config!;
+    const out = this.root.querySelector(".out");
+    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), (i: Item) => i.entry.source ?? "", Math.round((c.hours ?? 240) / 24));
+    if (!out || redrawControls) {
+      const focused = this.root.activeElement as HTMLElement | null;
+      const key = focused?.dataset?.f;
+      this.root.innerHTML = `<style>${activityCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div>`;
+      if (key) this.root.querySelector<HTMLElement>(`[data-f="${key}"]`)?.focus(); // keep the menu focused for VoiceOver
+    } else out.innerHTML = results;
   }
 
   /** Backdrop tap closes the sheet (Esc is native); focus returns to the Status head. */
@@ -138,6 +188,13 @@ class HomeGlassCard extends HTMLElement {
   private hiding = false; // is this card currently hiding HA's view tabs?
   private onLocation = () => {
     if (this.config?.layout === "nav") this.renderNavBar();
+    if (this.isLog()) {
+      const f = parseFilter(location.search);
+      if (filterQuery(f) !== filterQuery(this.filter)) {
+        this.filter = f;
+        this.renderLog(true);
+      }
+    }
   };
   private renderNavBar() {
     const c = this.config!;
@@ -153,6 +210,7 @@ class HomeGlassCard extends HTMLElement {
 
   // ---- layout: history (append-only log in a text helper) ----
   private hist: Record<string, RawState[]> = {};
+  private statusState: unknown;
   private histState: unknown[] = [];
   private logsOf() {
     const c = this.config!;
@@ -163,13 +221,32 @@ class HomeGlassCard extends HTMLElement {
     const c = this.config!;
     // merging several logs is presentation: each keeps its own entries; the label says where an event happened
     const multi = c.layout === "home" || !!c.logs?.length;
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), Date.now());
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? (l.room ?? l.label) : undefined)), Date.now());
   }
   /** Home layout: the Activity button (newest event across the activity logs). */
   private activityHtml(): string {
     const a = this.config?.activity;
     if (!a?.logs?.length) return "";
-    return renderHistoryButton(this.historyItems(), Date.now(), a.name ?? "Activity log", a.path ? "path:" + a.path : "");
+    const now = Date.now();
+    const items = this.historyItems();
+    if (a.show === "problems") {
+      // dark cockpit: Home shows the log only while something is wrong
+      const p = openProblem(items, now, a.problem_hours ?? 24);
+      const to = a.problems_path ?? a.path;
+      return p ? renderHistoryButton([p], now, a.name ?? "Activity log", to ? "path:" + to : "") : "";
+    }
+    return renderHistoryButton(items, now, a.name ?? "Activity log", a.path ? "path:" + a.path : "");
+  }
+  /** The device's live state for a Status button, formatted by HA like a tile's state_content. */
+  private statusText(): StatusText | undefined {
+    const c = this.config!;
+    const h = this._hass;
+    const st = c.status ? (h?.states[c.status] as unknown as { state: string } | undefined) : undefined;
+    if (!c.status || !st) return undefined;
+    const parts = (c.status_content ?? ["state"]).map((k) =>
+      k === "state" ? (h?.formatEntityState?.(st) ?? st.state) : (h?.formatEntityAttributeValue?.(st, k) ?? String((st as unknown as { attributes: Record<string, unknown> }).attributes?.[k] ?? "")),
+    );
+    return { text: parts.filter((x) => x && x !== "unknown").join(" · "), on: st.state === "on" };
   }
   private timer?: number;
   private async loadHistory() {
@@ -207,10 +284,16 @@ class HomeGlassCard extends HTMLElement {
       if (this._hass) this.render(this._hass);
       return;
     }
+    if (c.mode === "log") {
+      this.renderLog(false);
+      return;
+    }
     const now = Date.now();
     const items = this.historyItems();
     this.root.innerHTML = `<style>${historyCss}</style>${
-      c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log") : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "")
+      c.mode === "list"
+        ? renderHistoryList(items, now, c.name ?? "Activity log")
+        : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())
     }`;
   }
 
@@ -219,6 +302,7 @@ class HomeGlassCard extends HTMLElement {
     this.syncTabs();
     if (this.config.layout === "history") {
       this.histState = [];
+      if (this.config.mode === "log") this.filter = parseFilter(location.search);
       if (this.isConnected && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
       if (this._hass) void this.loadHistory();
       else this.renderHistory();
@@ -236,12 +320,18 @@ class HomeGlassCard extends HTMLElement {
 
   set hass(hass: Hass) {
     this._hass = hass;
+    if (hass.user?.name) setMe(hass.user.name);
     if (!this.config || this.config.layout === "nav") return;
     if (this.config.layout === "history") {
       const now = this.logsOf().map((l) => hass.states[l.entity]);
+      const st = this.config.status ? hass.states[this.config.status] : undefined;
       if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {
         this.histState = now;
+        this.statusState = st;
         void this.loadHistory();
+      } else if (st !== this.statusState) {
+        this.statusState = st; // the device changed but its log hasn't (yet): redraw the status line only
+        this.renderHistory();
       }
       return;
     }
@@ -329,7 +419,7 @@ class HomeGlassCard extends HTMLElement {
 
   getCardSize() {
     if (this.config?.layout === "nav") return 1;
-    if (this.config?.layout === "history") return this.config.mode === "list" ? 6 : 1;
+    if (this.config?.layout === "history") return this.config.mode === "button" || !this.config.mode ? 1 : 6;
     return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;
   }
 

@@ -20,8 +20,11 @@ export interface CardConfig {
   hide_tabs?: boolean; // hide HA's view tabs in the top row while the bar is on screen (default true); ☰ and ⋮ stay
   // history layout only: an append-only log kept in a text helper (see history.ts)
   entity?: string; // the helper, e.g. input_text.winix_living_room_log
-  logs?: { entity: string; label: string }[]; // several logs merged into one view (e.g. the house-wide Activity)
-  mode?: "button" | "list"; // button: newest event + tap to `path`; list: the whole log
+  logs?: LogConfig[]; // several logs merged into one view (e.g. the house-wide Activity)
+  // button: newest event + tap to `path`; list: the whole log; log: the house-wide log with search and Room/Show menus
+  mode?: "button" | "list" | "log";
+  status?: string; // button only: makes it the device's Status tile (current state, then why · when), e.g. fan.winix_bedroom
+  status_content?: string[]; // what the status line shows, as HA's tile `state_content` (default ["state"])
   name?: string;
   path?: string;
   hours?: number; // how far back the list reads (default 240 = HA's 10-day recorder default)
@@ -33,7 +36,16 @@ export interface CardConfig {
   weather?: string;
   sunset?: string; // script to run from the Sunset tile (shorthand for one `actions` entry)
   actions?: ActionConfig[]; // one-tap tiles that run a script
-  activity?: { name?: string; path?: string; logs: { entity: string; label: string }[] }; // Activity button, drawn above Weather
+  // Activity button, drawn above Weather. show "problems": only while a problem is unresolved (dark cockpit), with
+  // `problems_path` as its link (e.g. the log filtered to problems); "always" (default): the newest event.
+  activity?: { name?: string; path?: string; problems_path?: string; logs: LogConfig[]; show?: "always" | "problems"; problem_hours?: number };
+}
+
+/** One append-only log. `room` names where it is (filter key and row text); `label` is used when there's no room. */
+export interface LogConfig {
+  entity: string;
+  label: string;
+  room?: string;
 }
 
 export interface ActionConfig {

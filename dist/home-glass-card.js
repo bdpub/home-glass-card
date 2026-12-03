@@ -513,47 +513,141 @@ function pairEntries(entries, now, windowMs = 120000) {
   const t = (i) => i.kind === "cmd" ? i.result?.time ?? i.entry.time : i.entry.time;
   return items.sort((a, b) => t(b) - t(a));
 }
+var ME = "";
+function setMe(name) {
+  ME = name;
+}
 var esc3 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+var cap = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
 function relative(ms, now) {
-  const m = Math.round((now - ms) / 60000);
+  const m = Math.floor((now - ms) / 60000);
   if (m < 1)
-    return "just now";
+    return "Just now";
   if (m < 60)
     return `${m} min ago`;
-  const h = Math.round(m / 60);
+  const h = Math.floor(m / 60);
   if (h < 24)
     return `${h} h ago`;
   const d = Math.round(h / 24);
-  return d === 1 ? "yesterday" : `${d} days ago`;
+  return d === 1 ? "Yesterday" : `${d} days ago`;
 }
 var clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 function day(ms, now) {
   const d = new Date(ms);
-  const t = new Date(now);
   const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((midnight(t) - midnight(d)) / 86400000);
+  const diff = Math.round((midnight(new Date(now)) - midnight(d)) / 86400000);
   if (diff === 0)
     return "Today";
   if (diff === 1)
     return "Yesterday";
   return d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
 }
-var STATUS = { applied: "applied", waiting: "waiting…", "not-applied": "⚠ not applied" };
-function summary(items, now) {
+function parseActivity(s) {
+  const parts = s.split(" · ");
+  if (parts.length !== 2)
+    return;
+  const PW = " + PlasmaWave";
+  const pw = parts[0].endsWith(PW);
+  return { mode: pw ? parts[0].slice(0, -PW.length) : parts[0], pw, speed: parts[1] };
+}
+function arrow(a, b) {
+  const S = " speed";
+  return a.endsWith(S) && b.endsWith(S) ? `${a.slice(0, -S.length)} → ${b}` : `${a} → ${b}`;
+}
+function diffActivity(from, to) {
+  if (!from || from === to)
+    return to;
+  if (to === "Off")
+    return "Turned off";
+  if (to === "Offline")
+    return "Went offline";
+  if (from === "Off")
+    return `Turned on · ${to}`;
+  if (from === "Offline")
+    return `Back online · ${to}`;
+  const a = parseActivity(from);
+  const b = parseActivity(to);
+  if (!a || !b)
+    return `${from} → ${to}`;
+  const pw = a.pw !== b.pw ? `PlasmaWave ${b.pw ? "on" : "off"}` : "";
+  const mode = a.mode !== b.mode;
+  const speed = a.speed !== b.speed;
+  const m = (x) => pw ? x.mode : `${x.mode}${x.pw ? " + PlasmaWave" : ""}`;
+  let core = "";
+  if (mode && speed)
+    core = `${m(a)} · ${arrow(a.speed, `${m(b)} · ${b.speed}`)}`;
+  else if (mode)
+    core = `${m(a)} → ${m(b)}`;
+  else if (speed)
+    core = arrow(a.speed, b.speed);
+  return [core, pw].filter(Boolean).join(" · ") || to;
+}
+function classifyCause(why) {
+  const w = why.trim();
+  let m;
+  if (!w)
+    return { kind: "none", label: "", text: "" };
+  if (/^Winix Auto(?: \(.+\))?$/.test(w))
+    return { kind: "auto", label: "Winix Auto", text: w };
+  if (/^Winix app or unit( buttons)?$/.test(w) || /^switched off \(Winix app or unit\)$/.test(w))
+    return { kind: "unit", label: "Winix app or unit", text: "Winix app or unit" };
+  if (m = w.match(/^(.+) in Home Assistant$/)) {
+    const who = ME && m[1] === ME ? "You" : m[1];
+    return { kind: "person", label: who, text: `${who} in Home Assistant` };
+  }
+  if (m = w.match(/^went offline \((.+)\)$/))
+    return { kind: "connection", label: "Connection", text: cap(m[1]) };
+  if (w === "reconnected")
+    return { kind: "connection", label: "Connection", text: "" };
+  return { kind: "other", label: "", text: cap(w) };
+}
+function describe(i) {
+  if (i.kind === "plan") {
+    const p = i.entry;
+    return { tone: "plan", flag: "Plan", what: p.req, cause: { kind: "plan", label: "Plan", text: cap(p.why) }, by: p.by, note: "not sent", time: p.time, source: p.source };
+  }
+  if (i.kind === "chg") {
+    const c = i.entry;
+    return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: classifyCause(c.why), by: "", note: "", time: c.time, source: c.source };
+  }
+  const c = i.entry;
+  const cause = { kind: "automation", label: "Automation", text: cap(c.why) };
+  if (i.result) {
+    const s = Math.round((i.result.time - c.time) / 1000);
+    return { tone: "normal", flag: "", what: c.req, cause, by: c.by, note: s >= 1 ? `applied in ${s} s` : "applied", time: i.result.time, source: c.source };
+  }
+  return i.status === "waiting" ? { tone: "waiting", flag: "Waiting…", what: c.req, cause, by: c.by, note: "", time: c.time, source: c.source } : { tone: "alert", flag: "Not applied", what: c.req, cause, by: c.by, note: "", time: c.time, source: c.source };
+}
+var isProblem = (i, r = describe(i)) => r.tone === "alert" || i.kind === "chg" && i.entry.to === "Offline";
+function openProblem(items, now, hours = 24) {
+  const t = (i) => describe(i).time;
+  for (const p of items) {
+    if (now - t(p) > hours * 3600000)
+      break;
+    if (!isProblem(p))
+      continue;
+    const later = items.filter((i) => i.entry.source === p.entry.source && t(i) > t(p));
+    const offline = p.kind === "chg";
+    const fixed = later.some((i) => offline ? i.kind === "chg" : i.kind === "cmd" && !!i.result);
+    if (!fixed)
+      return p;
+  }
+  return;
+}
+function shortSources(labels) {
+  const words = labels.map((l) => l.split(" "));
+  const last = words[0]?.[words[0].length - 1];
+  const common = new Set(labels).size > 1 && !!last && words.every((w) => w.length > 1 && w[w.length - 1] === last);
+  return (l) => common ? l.slice(0, -(last.length + 1)) : l;
+}
+function summary(items, now, short = (l) => l) {
   const i = items[0];
   if (!i)
     return "No changes recorded yet";
-  const src = i.entry.source ? `${i.entry.source}: ` : "";
-  return src + summaryOf(i, now);
-}
-function summaryOf(i, now) {
-  if (i.kind === "plan")
-    return `Plan: ${i.entry.req} · ${i.entry.why} · ${relative(i.entry.time, now)}`;
-  if (i.kind === "chg")
-    return `${i.entry.from} → ${i.entry.to} · ${i.entry.why || "change"} · ${relative(i.entry.time, now)}`;
-  if (i.result)
-    return `${i.result.from} → ${i.result.to} · ${i.entry.why} · ${relative(i.result.time, now)}`;
-  return i.status === "waiting" ? `${i.entry.req} requested · waiting… · ${relative(i.entry.time, now)}` : `⚠ ${i.entry.req} not applied · ${relative(i.entry.time, now)}`;
+  const r = describe(i);
+  const what = r.what.replace(/ → /g, " to ");
+  const head = r.tone === "plan" ? `Plan, not sent: ${what}` : r.tone === "alert" ? `${what} not applied` : r.tone === "waiting" ? `${what} requested, waiting` : what;
+  return [r.source ? short(r.source) : "", head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ");
 }
 var historyCss = `
   .hb { display: flex; align-items: center; gap: 12px; padding: 12px; min-height: 64px; width: 100%; box-sizing: border-box; border-radius: 12px;
@@ -562,53 +656,178 @@ var historyCss = `
   .hb:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
   .hb .ic { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
             background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); color: var(--secondary-text-color); --mdc-icon-size: 22px; }
-  .hb .tx { display: grid; min-width: 0; }
+  .hb.on .ic { background: rgba(var(--rgb-primary-color, 3,169,244), .15); color: var(--primary-color); }
+  .hb.alert .ic { background: rgba(var(--rgb-error-color, 219,68,55), .15); color: var(--error-color); }
+  .hb .tx { display: grid; min-width: 0; flex: 1; }
+  .hb .r1 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .hb .tn { font-size: 14px; line-height: 20px; font-weight: 600; }
-  .hb .ts { font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+  .hb .tm { font-size: 13px; line-height: 20px; color: var(--secondary-text-color); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .hb .chev { color: var(--secondary-text-color); --mdc-icon-size: 20px; flex: none; margin-right: -4px; }
+  .hb .one { font-size: 16px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hb .sub { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hb .sub2 { display: flex; min-width: 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .hb .sub2 .why { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hb .sub2 .when { flex: none; white-space: nowrap; }
+  .hb .sub2.alert .why { color: var(--error-color); font-weight: 600; }
+  .what { font-weight: 500; }
+  .rm { color: var(--primary-text-color); font-weight: 500; }
+  .plan .what { font-weight: 400; color: var(--secondary-text-color); }
+  .lbl { display: inline-block; font-size: 12px; line-height: 16px; font-weight: 600; padding: 1px 6px; border-radius: 6px; margin-right: 6px; vertical-align: 1px;
+         border: 1px solid var(--divider-color); color: var(--secondary-text-color); white-space: nowrap; }
+  .lbl.plan { border-style: dashed; }
+  .lbl.alert { border-color: var(--error-color); color: var(--error-color); }
   .hl { background: var(--ha-card-background, var(--card-background-color)); border-radius: 12px; padding: 4px 16px 12px; color: var(--primary-text-color); }
   .hl h3 { font-size: 14px; line-height: 20px; font-weight: 700; margin: 12px 0 4px; color: var(--secondary-text-color); }
   .hl ol { list-style: none; margin: 0; padding: 0; }
-  .ev { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
+  .ev { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
   .ev:first-child { border-top: 0; }
-  .ev .tm { grid-row: 1; font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
-  .ev .l1 { grid-column: 2; font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
-  .ev .src { grid-column: 2; font-size: 14px; line-height: 20px; font-weight: 700; }
-  .ev .src + .l1 { font-weight: 500; }
-  .ev .l2, .ev .l3 { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
-  .ev .l3 { color: var(--primary-text-color); }
-  .st { font-weight: 600; } .st.not-applied { color: var(--error-color); } .st.waiting { color: var(--warning-color); }
-  .ev.plan .l1 { font-weight: 500; font-style: italic; }
+  .ev .w { font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+  .ev .w .what { font-weight: 600; }
+  .ev.plan .w .what { font-weight: 400; }
+  .ev .tm { font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ev .c, .ev .b { grid-column: 1 / -1; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
   .empty { padding: 16px 0 4px; color: var(--secondary-text-color); }
 `;
-function renderHistoryButton(items, now, name, go) {
-  const text = summary(items, now);
-  return `<button class="hb" data-go="${esc3(go)}" aria-label="${esc3(`${name}: ${text}`)}"><span class="ic"><ha-icon icon="mdi:history"></ha-icon></span><span class="tx"><span class="tn">${esc3(name)}</span><span class="ts">${esc3(text)}</span></span></button>`;
+var flagHtml = (r) => r.flag ? `<span class="lbl ${r.tone}">${r.tone === "alert" ? "⚠ " : ""}${esc3(r.flag)}</span>` : "";
+function renderHistoryButton(items, now, name, go, status) {
+  const short = shortSources(items.map((i) => i.entry.source ?? "").filter(Boolean));
+  if (status) {
+    const real = items.filter((i) => i.kind !== "plan");
+    const r = real[0] ? describe(real[0]) : undefined;
+    const alert = r?.tone === "alert";
+    const why = !r ? "" : alert ? `⚠ ${r.what} not applied` : r.tone === "waiting" ? `${r.what} requested, waiting…` : r.cause.text || r.what;
+    const label = [`Status: ${status.text}`, r ? summary(real, now, short) : "", `Opens ${name}`].filter(Boolean).join(". ");
+    return `<button class="hb${status.on ? " on" : ""}${alert ? " alert" : ""}" data-go="${esc3(go)}" aria-label="${esc3(label)}"><span class="ic"><ha-icon icon="${alert ? "mdi:alert-outline" : "mdi:air-purifier"}"></ha-icon></span><span class="tx"><span class="r1"><span class="tn">Status</span><span class="tm">${esc3(name)}</span></span><span class="one">${esc3(status.text)}</span>${r ? `<span class="sub2${alert ? " alert" : ""}"><span class="why">${esc3(why)}</span><span class="when">&nbsp;· ${esc3(relative(r.time, now))}</span></span>` : ""}</span><ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
+  }
+  const r = items[0] ? describe(items[0]) : undefined;
+  const label = `${name}. ${summary(items, now, short)}`;
+  let body;
+  if (!r)
+    body = `<span class="r1"><span class="tn">${esc3(name)}</span></span><span class="one">No changes recorded yet</span>`;
+  else {
+    const why = r.tone === "plan" ? [r.cause.text, "not sent"].filter(Boolean).join(" · ") : r.cause.text || r.by;
+    const sub = [r.source ? `<span class="rm">${esc3(short(r.source))}</span>` : "", why ? esc3(why) : ""].filter(Boolean).join(" · ");
+    body = `<span class="r1"><span class="tn">${esc3(name)}</span><span class="tm">${esc3(relative(r.time, now))}</span></span><span class="one">${flagHtml(r)}<span class="what">${esc3(r.what)}</span></span>${sub ? `<span class="sub">${sub}</span>` : ""}`;
+  }
+  return `<button class="hb ${r?.tone ?? ""}" data-go="${esc3(go)}" aria-label="${esc3(label)}"><span class="ic"><ha-icon icon="${r?.tone === "alert" ? "mdi:alert-outline" : "mdi:history"}"></ha-icon></span><span class="tx">${body}</span></button>`;
+}
+function renderRow(i, room) {
+  const r = describe(i);
+  const c = [room ? `<span class="rm">${esc3(room)}</span>` : "", r.cause.text ? esc3(r.cause.text) : ""].filter(Boolean).join(" · ");
+  const b = [r.by, r.note].filter(Boolean).join(" · ");
+  return `<li class="ev ${r.tone}"><span class="w">${flagHtml(r)}<span class="what">${esc3(r.what)}</span></span><span class="tm">${esc3(clock(r.time))}</span>${c ? `<span class="c">${c}</span>` : ""}${b ? `<span class="b">${esc3(b)}</span>` : ""}</li>`;
+}
+function renderRows(items, now, roomOf, title) {
+  let html = "";
+  let last = "";
+  for (const i of items) {
+    const d = day(describe(i).time, now);
+    if (d !== last) {
+      html += `${last ? "</ol>" : ""}<h3>${esc3(d)}</h3><ol>`;
+      last = d;
+    }
+    html += renderRow(i, roomOf(i));
+  }
+  return `<div class="hl" aria-label="${esc3(title)}">${html}</ol></div>`;
 }
 function renderHistoryList(items, now, title) {
   if (!items.length)
     return `<div class="hl"><p class="empty">No changes recorded yet.</p></div>`;
-  let html = "";
-  let lastDay = "";
-  for (const i of items) {
-    const time = i.kind === "cmd" ? i.result?.time ?? i.entry.time : i.entry.time;
-    const d = day(time, now);
-    if (d !== lastDay) {
-      html += `${lastDay ? "</ol>" : ""}<h3>${esc3(d)}</h3><ol>`;
-      lastDay = d;
-    }
-    const src = i.entry.source ? `<span class="src">${esc3(i.entry.source)}</span>` : "";
-    if (i.kind === "plan") {
-      const p = i.entry;
-      html += `<li class="ev plan"><span class="tm">${esc3(clock(p.time))}</span>${src}<span class="l1">${esc3(`Plan: ${p.req}`)}</span><span class="l2">${esc3([p.why, p.by].filter(Boolean).join(" · "))}</span></li>`;
-    } else if (i.kind === "chg") {
-      html += `<li class="ev"><span class="tm">${esc3(clock(i.entry.time))}</span>${src}<span class="l1">${esc3(`${i.entry.from} → ${i.entry.to}`)}</span><span class="l2">${esc3(i.entry.why || "change")}</span></li>`;
-    } else {
-      const c = i.entry;
-      const res = i.result ? `<span class="l3">Result${i.result.time - c.time >= 1000 ? ` ${Math.round((i.result.time - c.time) / 1000)} s later` : ""}: ${esc3(`${i.result.from} → ${i.result.to}`)}</span>` : `<span class="l3"><span class="st ${i.status}">${esc3(STATUS[i.status])}</span></span>`;
-      html += `<li class="ev"><span class="tm">${esc3(clock(c.time))}</span>${src}<span class="l1">${esc3(`Command: ${c.req}`)}</span><span class="l2">${esc3([c.why, c.by].filter(Boolean).join(" · "))}</span>${res}</li>`;
-    }
+  const short = shortSources(items.map((i) => i.entry.source ?? "").filter(Boolean));
+  return renderRows(items, now, (i) => i.entry.source ? short(i.entry.source) : "", title);
+}
+
+// src/activity.ts
+var esc4 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+var SHOW = [
+  ["all", "Everything"],
+  ["problems", "Problems"],
+  ["changes", "Changes"],
+  ["commands", "Commands"],
+  ["plans", "Plans"]
+];
+var slug = (s) => s.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+function parseFilter(search) {
+  const p = new URLSearchParams(search);
+  const show = p.get("show");
+  return { room: p.get("room") ?? "", show: SHOW.some(([k]) => k === show) ? show : "all", q: (p.get("q") ?? "").trim() };
+}
+function filterQuery(f) {
+  const p = new URLSearchParams;
+  if (f.room)
+    p.set("room", f.room);
+  if (f.show !== "all")
+    p.set("show", f.show);
+  if (f.q)
+    p.set("q", f.q);
+  const s = p.toString();
+  return s ? "?" + s : "";
+}
+var isFiltered = (f) => !!(f.room || f.show !== "all" || f.q);
+function matches(i, f, roomOf) {
+  const r = describe(i);
+  if (f.room && slug(roomOf(i)) !== f.room)
+    return false;
+  if (f.show === "problems" && !isProblem(i, r))
+    return false;
+  if (f.show === "changes" && i.kind !== "chg")
+    return false;
+  if (f.show === "commands" && i.kind !== "cmd")
+    return false;
+  if (f.show === "plans" && i.kind !== "plan")
+    return false;
+  if (f.q) {
+    const hay = [roomOf(i), r.flag, r.what, r.cause.text, r.by, r.note].join(" ").toLowerCase();
+    if (!f.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w)))
+      return false;
   }
-  return `<div class="hl" aria-label="${esc3(title)}">${html}</ol></div>`;
+  return true;
+}
+var activityCss = `
+  ${historyCss}
+  .gl { display: grid; gap: 8px; }
+  .flt { display: grid; gap: 8px; }
+  .srch { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border-radius: 12px;
+          background: rgba(var(--rgb-primary-text-color, 95,99,104), .08); color: var(--secondary-text-color); --mdc-icon-size: 20px; }
+  .srch input { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 16px; color: var(--primary-text-color); outline: none; }
+  .srch input::placeholder { color: var(--secondary-text-color); }
+  .srch:focus-within { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  .pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .pb { position: relative; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; min-height: 52px; padding: 6px 10px 6px 12px; box-sizing: border-box;
+        border-radius: 12px; background: var(--ha-card-background, var(--card-background-color)); border: 1px solid var(--divider-color); }
+  .pb .pl { grid-column: 1; font-size: 12px; line-height: 16px; color: var(--secondary-text-color); }
+  .pb .pv { grid-column: 1; font-size: 16px; line-height: 22px; font-weight: 500; color: var(--primary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pb ha-icon { grid-column: 2; grid-row: 1 / 3; color: var(--secondary-text-color); --mdc-icon-size: 20px; }
+  .pb.set { border-color: var(--primary-text-color); }
+  .pb.set .pv { font-weight: 700; }
+  .pb select { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; font-size: 16px; cursor: pointer; }
+  .pb:focus-within { outline: 2px solid var(--primary-color); outline-offset: 1px; }
+  .res { display: flex; justify-content: space-between; align-items: center; min-height: 44px; padding: 0 4px; font-size: 14px; color: var(--secondary-text-color); }
+  .res[hidden] { display: none; }
+  .res button { font: inherit; font-size: 14px; font-weight: 600; color: var(--primary-color); background: none; border: 0; min-height: 44px; padding: 0 4px; cursor: pointer; }
+  .ev .c .rm { color: var(--primary-text-color); font-weight: 500; }
+  .none { padding: 24px 8px 16px; margin: 0; text-align: center; color: var(--secondary-text-color); font-size: 16px; line-height: 22px; }
+  .none b { display: block; color: var(--primary-text-color); font-size: 17px; margin-bottom: 4px; }
+  .none button { margin-top: 8px; font: inherit; font-size: 16px; font-weight: 600; color: var(--primary-color); background: none; border: 0; min-height: 44px; cursor: pointer; }
+`;
+function renderControls(f, rooms) {
+  const roomName = rooms.find((r) => slug(r) === f.room) ?? "";
+  const showName = SHOW.find(([k]) => k === f.show)[1];
+  const sel = (key, label, opts, cur, shown, set) => `<label class="pb${set ? " set" : ""}"><span class="pl">${label}</span><span class="pv">${esc4(shown)}</span><ha-icon icon="mdi:chevron-down"></ha-icon><select data-f="${key}" aria-label="${label}">${opts.map(([v, t]) => `<option value="${esc4(v)}"${v === cur ? " selected" : ""}>${esc4(t)}</option>`).join("")}</select></label>`;
+  return `<div class="flt" role="search"><label class="srch"><ha-icon icon="mdi:magnify"></ha-icon><input type="search" placeholder="Search" aria-label="Search activity" enterkeyhint="search" autocomplete="off" value="${esc4(f.q)}" data-f="q"></label><div class="pick">${sel("room", "Room", [["", "All rooms"], ...rooms.map((r) => [slug(r), r])], f.room, roomName || "All rooms", !!f.room)}${sel("show", "Show", SHOW, f.show, showName, f.show !== "all")}</div></div>`;
+}
+function renderResults(all, now, f, rooms, roomOf, days = 10) {
+  const items = all.filter((i) => matches(i, f, roomOf));
+  const filtered = isFiltered(f);
+  const res = `<div class="res" role="status"${filtered && items.length ? "" : " hidden"}><span>${items.length} ${items.length === 1 ? "event" : "events"}</span><button data-f="clear">Clear filters</button></div>`;
+  if (!items.length) {
+    const showName = SHOW.find(([k]) => k === f.show)[1];
+    const roomName = rooms.find((r) => slug(r) === f.room) ?? "";
+    const what = f.show === "all" ? "activity" : showName.toLowerCase();
+    const head = `No ${what}${roomName ? ` in ${roomName}` : ""}${f.q ? ` matching “${f.q}”` : ""}`;
+    return `${res}<div class="hl"><p class="none" role="status"><b>${esc4(head)}</b>in the last ${days} days.${filtered ? `<br><button data-f="clear">Clear filters</button>` : ""}</p></div>`;
+  }
+  return res + renderRows(items, now, (i) => f.room ? "" : roomOf(i), "Activity");
 }
 
 // src/home-glass-card.ts
@@ -661,11 +880,11 @@ var css = `
     .room, .w { box-shadow: none; border: 1px solid currentColor; }
   }
 `;
-var esc4 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+var esc5 = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var header = (h) => h.kind === "alert" ? `<span class="chip ${h.level}">${h.level === "warning" ? "Warning" : "Caution"}</span>` : h.kind === "offline" ? `<span class="chip offline">Sensor offline</span>` : `<span class="quiet">Air ${h.grade}</span>`;
 var well = (r) => {
   const lit = r.level === "caution" || r.level === "warning";
-  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc4(r.value)}</span>${r.unit ? `<span class="u">${esc4(r.unit)}</span>` : ""}</span></div></div>`;
+  return `<div class="w ${r.level}${lit ? " lit" : ""}"><div class="wi"><span class="lb">${chem(r.label)}</span><span class="vl"><span class="n">${esc5(r.value)}</span>${r.unit ? `<span class="u">${esc5(r.unit)}</span>` : ""}</span></div></div>`;
 };
 var row = (cls, rs) => rs.length ? `<div class="row ${cls}" style="--n:${rs.length}">${rs.map(well).join("")}</div>` : "";
 
@@ -679,6 +898,10 @@ class HomeGlassCard extends HTMLElement {
   constructor() {
     super();
     this.root.addEventListener("click", (e) => {
+      if (e.target.closest('[data-f="clear"]')) {
+        this.setFilter({ room: "", show: "all", q: "" }, true);
+        return;
+      }
       const go = e.target.closest("[data-go]")?.dataset.go;
       if (!go)
         return;
@@ -686,6 +909,10 @@ class HomeGlassCard extends HTMLElement {
       if (kind === "path") {
         e.preventDefault();
         if (this.config?.layout === "nav" && location.pathname === arg) {
+          if (location.search) {
+            history.replaceState(history.state, "", arg);
+            window.dispatchEvent(new CustomEvent("location-changed"));
+          }
           window.scrollTo({ top: 0, behavior: "smooth" });
           return;
         }
@@ -707,6 +934,43 @@ class HomeGlassCard extends HTMLElement {
         this._hass?.callService?.(arg.split(".")[0], "turn_on", { entity_id: arg });
       }
     });
+    this.root.addEventListener("change", (e) => {
+      const el = e.target;
+      const key = el.dataset?.f;
+      if (key === "room" || key === "show")
+        this.setFilter({ ...this.filter, [key]: el.value }, true);
+    });
+    this.root.addEventListener("input", (e) => {
+      const el = e.target;
+      if (el.dataset?.f !== "q")
+        return;
+      clearTimeout(this.typing);
+      this.typing = window.setTimeout(() => this.setFilter({ ...this.filter, q: el.value.trim() }, false), 150);
+    });
+  }
+  filter = { room: "", show: "all", q: "" };
+  typing;
+  isLog = () => this.config?.layout === "history" && this.config.mode === "log";
+  setFilter(f, redrawControls) {
+    this.filter = f;
+    history.replaceState(history.state, "", location.pathname + filterQuery(f));
+    this.renderLog(redrawControls);
+  }
+  rooms() {
+    return [...new Set(this.logsOf().map((l) => l.room ?? l.label))];
+  }
+  renderLog(redrawControls) {
+    const c = this.config;
+    const out = this.root.querySelector(".out");
+    const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), (i) => i.entry.source ?? "", Math.round((c.hours ?? 240) / 24));
+    if (!out || redrawControls) {
+      const focused = this.root.activeElement;
+      const key = focused?.dataset?.f;
+      this.root.innerHTML = `<style>${activityCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div>`;
+      if (key)
+        this.root.querySelector(`[data-f="${key}"]`)?.focus();
+    } else
+      out.innerHTML = results;
   }
   wireSheet(d) {
     d.addEventListener("click", (e) => {
@@ -719,6 +983,13 @@ class HomeGlassCard extends HTMLElement {
   onLocation = () => {
     if (this.config?.layout === "nav")
       this.renderNavBar();
+    if (this.isLog()) {
+      const f = parseFilter(location.search);
+      if (filterQuery(f) !== filterQuery(this.filter)) {
+        this.filter = f;
+        this.renderLog(true);
+      }
+    }
   };
   renderNavBar() {
     const c = this.config;
@@ -733,6 +1004,7 @@ class HomeGlassCard extends HTMLElement {
     this.hiding = !!want;
   }
   hist = {};
+  statusState;
   histState = [];
   logsOf() {
     const c = this.config;
@@ -743,13 +1015,29 @@ class HomeGlassCard extends HTMLElement {
   historyItems() {
     const c = this.config;
     const multi = c.layout === "home" || !!c.logs?.length;
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.label : undefined)), Date.now());
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.room ?? l.label : undefined)), Date.now());
   }
   activityHtml() {
     const a = this.config?.activity;
     if (!a?.logs?.length)
       return "";
-    return renderHistoryButton(this.historyItems(), Date.now(), a.name ?? "Activity log", a.path ? "path:" + a.path : "");
+    const now = Date.now();
+    const items = this.historyItems();
+    if (a.show === "problems") {
+      const p = openProblem(items, now, a.problem_hours ?? 24);
+      const to = a.problems_path ?? a.path;
+      return p ? renderHistoryButton([p], now, a.name ?? "Activity log", to ? "path:" + to : "") : "";
+    }
+    return renderHistoryButton(items, now, a.name ?? "Activity log", a.path ? "path:" + a.path : "");
+  }
+  statusText() {
+    const c = this.config;
+    const h = this._hass;
+    const st = c.status ? h?.states[c.status] : undefined;
+    if (!c.status || !st)
+      return;
+    const parts = (c.status_content ?? ["state"]).map((k) => k === "state" ? h?.formatEntityState?.(st) ?? st.state : h?.formatEntityAttributeValue?.(st, k) ?? String(st.attributes?.[k] ?? ""));
+    return { text: parts.filter((x) => x && x !== "unknown").join(" · "), on: st.state === "on" };
   }
   timer;
   async loadHistory() {
@@ -795,15 +1083,21 @@ class HomeGlassCard extends HTMLElement {
         this.render(this._hass);
       return;
     }
+    if (c.mode === "log") {
+      this.renderLog(false);
+      return;
+    }
     const now = Date.now();
     const items = this.historyItems();
-    this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log") : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "")}`;
+    this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log") : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())}`;
   }
   setConfig(config) {
     this.config = validate(config);
     this.syncTabs();
     if (this.config.layout === "history") {
       this.histState = [];
+      if (this.config.mode === "log")
+        this.filter = parseFilter(location.search);
       if (this.isConnected && this.timer == null)
         this.timer = window.setInterval(() => this.renderHistory(), 60000);
       if (this._hass)
@@ -824,13 +1118,20 @@ class HomeGlassCard extends HTMLElement {
   }
   set hass(hass) {
     this._hass = hass;
+    if (hass.user?.name)
+      setMe(hass.user.name);
     if (!this.config || this.config.layout === "nav")
       return;
     if (this.config.layout === "history") {
       const now = this.logsOf().map((l) => hass.states[l.entity]);
+      const st = this.config.status ? hass.states[this.config.status] : undefined;
       if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {
         this.histState = now;
+        this.statusState = st;
         this.loadHistory();
+      } else if (st !== this.statusState) {
+        this.statusState = st;
+        this.renderHistory();
       }
       return;
     }
@@ -897,13 +1198,13 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     const rooms = view(config, hass.states);
-    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc4(spoken(r.label))}"><div class="hd"><span class="nm">${esc4(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
+    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc5(spoken(r.label))}"><div class="hd"><span class="nm">${esc5(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
   }
   getCardSize() {
     if (this.config?.layout === "nav")
       return 1;
     if (this.config?.layout === "history")
-      return this.config.mode === "list" ? 6 : 1;
+      return this.config.mode === "button" || !this.config.mode ? 1 : 6;
     return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;
   }
   getGridOptions() {
