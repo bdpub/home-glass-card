@@ -7,8 +7,8 @@ import { esc } from "./util";
 //   command: {"t":"cmd","req":"turbo","pm":32,"op":"ge","lim":25,"ref":"EU","by":"pm25_auto","at":…}
 //            req: auto | medium | high | turbo | plasmawave_off | notify (+ tier, lvl, all) | clear; "on":1 = turn on too
 //            the reason as data: a reading (pm, op ge|lt, lim, ref: EU | WHO | WHO-IT3 | AQHI+, avg: 1h) or a code
-//            (why: fan_off | plasmawave | night_cap | sensor_offline | alert | normal | odor | odor_clear, the last two
-//            with the room's VOC index as "voc"); by: pm25_auto | air_control
+//            (why: fan_off | plasmawave | night_cap | sensor_offline | alert | normal | voc_burst (+ voc, base) |
+//            voc_clear | voc_vent (+ voc) | odor (+ odor) | odor_clear | odor_cap); by: pm25_auto | air_control
 //            (+ mode: shadow). The card words all of it. Older entries carry text (req "Turbo", why "PM2.5 …"): read as is.
 //   change:  {"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","src":"winix_auto","at":…}
 //            {"t":"chg","from":"off","to":100,"src":"outside","scene":"Concentrate","at":…}   (a light: level 0–100 %)
@@ -231,6 +231,7 @@ const WHY: Record<string, string> = {
   normal: "Back to normal",
   odor: "Smell in a dark room",
   odor_clear: "Smell cleared",
+  odor_cap: "Smell in a dark room: 45 min limit",
 };
 const BY: Record<string, string> = { pm25_auto: "Purifier speed", air_control: "Air control" }; // pm25_auto: the automation "Purifier speed" (named "Purifiers follow PM2.5" until 2026-12-02)
 const num = (x: unknown) => (typeof x === "number" ? (Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10)) : "");
@@ -245,8 +246,15 @@ export function askText(e: Ask): string {
 /** Why: "PM2.5 32 µg/m³ ≥ EU limit 25", "PM2.5 1-hour mean 123 µg/m³", a coded reason, or older text as written. */
 export function reasonText(e: Ask): string {
   const d = e.d ?? {};
-  // smell in a dark room: the VOC index is the reading that matters
-  if (e.why === "odor" || e.why === "odor_clear") return [WHY[e.why], typeof d.voc === "number" ? `VOC ${Math.round(d.voc)}` : ""].filter(Boolean).join(" · ");
+  // floors (Air control v0.5): the reading that matters, with the room's usual level for a burst
+  const vocN = typeof d.voc === "number" ? Math.round(d.voc) : undefined;
+  if (e.why === "voc_burst") return `VOC burst · ${vocN ?? "?"}${typeof d.base === "number" ? ` (usual ${Math.round(d.base)})` : ""}`;
+  if (e.why === "voc_clear") return ["VOC back to usual", vocN !== undefined ? `VOC ${vocN}` : ""].filter(Boolean).join(" · ");
+  if (e.why === "voc_vent") return "VOC still high after 45 min: air the room";
+  if (e.why === "odor" || e.why === "odor_clear" || e.why === "odor_cap") {
+    const odor = d.odor === 3 ? "Winix odor Poor" : d.odor === 2 ? "Winix odor Fair" : vocN !== undefined ? `VOC ${vocN}` : ""; // v0.3 entries carried VOC
+    return [WHY[e.why], odor].filter(Boolean).join(" · ");
+  }
   if (WHY[e.why]) return WHY[e.why]!; // a coded reason says more than the reading that came with it
   if (typeof d.pm === "number") {
     const head = d.avg === "1h" ? `PM2.5 1-hour mean ${num(d.pm)} µg/m³` : `PM2.5 ${num(d.pm)} µg/m³`;

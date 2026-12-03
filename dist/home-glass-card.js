@@ -647,7 +647,8 @@ var WHY = {
   alert: "PM2.5 alert active (1-hour mean)",
   normal: "Back to normal",
   odor: "Smell in a dark room",
-  odor_clear: "Smell cleared"
+  odor_clear: "Smell cleared",
+  odor_cap: "Smell in a dark room: 45 min limit"
 };
 var BY = { pm25_auto: "Purifier speed", air_control: "Air control" };
 var num = (x) => typeof x === "number" ? Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10) : "";
@@ -660,8 +661,17 @@ function askText(e) {
 }
 function reasonText(e) {
   const d = e.d ?? {};
-  if (e.why === "odor" || e.why === "odor_clear")
-    return [WHY[e.why], typeof d.voc === "number" ? `VOC ${Math.round(d.voc)}` : ""].filter(Boolean).join(" · ");
+  const vocN = typeof d.voc === "number" ? Math.round(d.voc) : undefined;
+  if (e.why === "voc_burst")
+    return `VOC burst · ${vocN ?? "?"}${typeof d.base === "number" ? ` (usual ${Math.round(d.base)})` : ""}`;
+  if (e.why === "voc_clear")
+    return ["VOC back to usual", vocN !== undefined ? `VOC ${vocN}` : ""].filter(Boolean).join(" · ");
+  if (e.why === "voc_vent")
+    return "VOC still high after 45 min: air the room";
+  if (e.why === "odor" || e.why === "odor_clear" || e.why === "odor_cap") {
+    const odor = d.odor === 3 ? "Winix odor Poor" : d.odor === 2 ? "Winix odor Fair" : vocN !== undefined ? `VOC ${vocN}` : "";
+    return [WHY[e.why], odor].filter(Boolean).join(" · ");
+  }
   if (WHY[e.why])
     return WHY[e.why];
   if (typeof d.pm === "number") {

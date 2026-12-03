@@ -109,7 +109,7 @@ log (10 days with HA's default recorder). Entries hold **data only**, everything
 
 Codes the card words: `req` auto · medium · high · turbo · plasmawave_off · notify (+ `tier`, `lvl`, `all`) · clear,
 `"on":1` to turn on too; a reason is a reading (`pm`, `op` ge|lt, `lim`, `ref` EU · WHO · WHO-IT3 · AQHI+, `avg`
-1h) or `why` fan_off · plasmawave · night_cap · sensor_offline · alert · normal · odor · odor_clear (with `voc`); `by` pm25_auto ("Purifier speed") · air_control (+
+1h) or `why` fan_off · plasmawave · night_cap · sensor_offline · alert · normal · voc_burst (with `voc`, `base`) · voc_clear · voc_vent · odor (with `odor`) · odor_clear · odor_cap; `by` pm25_auto ("Purifier speed") · air_control (+
 `mode` shadow). Older entries written as text (`"req":"Turbo","why":"PM2.5 …"`) are shown as written.
 
 A **plan** is what a controller *would* do (e.g. one running in shadow mode): labelled "Plan", never paired.

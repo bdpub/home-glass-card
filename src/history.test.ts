@@ -67,6 +67,20 @@ describe("activity log presentation", () => {
       at({ t: "plan", req: "medium", why: "odor", voc: 211, by: "air_control", mode: "shadow" }, 7),
       at({ t: "plan", req: "auto", why: "odor_clear", voc: 105, by: "air_control", mode: "shadow" }, 8),
     ]);
+    const v5 = pairEntries(parseEntries([
+      at({ t: "cmd", req: "medium", why: "voc_burst", voc: 262, base: 89, by: "pm25_auto" }, 0),
+      at({ t: "cmd", req: "auto", why: "voc_clear", voc: 118, by: "pm25_auto" }, 600),
+      at({ t: "cmd", req: "auto", why: "voc_vent", voc: 240, by: "pm25_auto" }, 1200),
+      at({ t: "cmd", req: "medium", why: "odor", odor: 2, by: "pm25_auto" }, 1800),
+      at({ t: "cmd", req: "auto", why: "odor_cap", by: "pm25_auto" }, 4500),
+    ]), 1_800_000_000_000 + 9_000_000).map((i) => row(i).cause.text).reverse();
+    expect(v5).toEqual([
+      "VOC burst · 262 (usual 89)",
+      "VOC back to usual · VOC 118",
+      "VOC still high after 45 min: air the room",
+      "Smell in a dark room · Winix odor Fair",
+      "Smell in a dark room: 45 min limit",
+    ]);
     const rows = pairEntries(e, 1_800_000_000_000 + 10_000).map((i) => row(i));
     expect(rows.map((r) => [r.what, r.cause.text, r.by]).reverse().slice(-2)).toEqual([
       ["Medium", "Smell in a dark room · VOC 211", "Air control (shadow)"],
