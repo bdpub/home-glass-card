@@ -64,9 +64,15 @@ describe("activity log presentation", () => {
       at({ t: "plan", req: "notify", tier: "Very high", lvl: "critical", all: 1, pm: 123.4, avg: "1h", by: "air_control", mode: "shadow" }, 4),
       at({ t: "plan", req: "medium", why: "night_cap", pm: 30, by: "air_control", mode: "shadow" }, 5),
       at({ t: "cmd", req: "Turbo", why: "PM2.5 32 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 6),
+      at({ t: "plan", req: "medium", why: "odor", voc: 211, by: "air_control", mode: "shadow" }, 7),
+      at({ t: "plan", req: "auto", why: "odor_clear", voc: 105, by: "air_control", mode: "shadow" }, 8),
     ]);
     const rows = pairEntries(e, 1_800_000_000_000 + 10_000).map((i) => row(i));
-    expect(rows.map((r) => [r.what, r.cause.text, r.by]).reverse()).toEqual([
+    expect(rows.map((r) => [r.what, r.cause.text, r.by]).reverse().slice(-2)).toEqual([
+      ["Medium", "Smell in a dark room · VOC 211", "Air control (shadow)"],
+      ["Auto", "Smell cleared · VOC 105", "Air control (shadow)"],
+    ]);
+    expect(rows.map((r) => [r.what, r.cause.text, r.by]).reverse().slice(0, -2)).toEqual([
       ["Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", "Purifiers follow PM2.5"],
       ["Auto", "PM2.5 8 µg/m³ < 10", "Purifiers follow PM2.5"],
       ["Turn on · Auto", "Was switched off; purifiers are kept on", "Purifiers follow PM2.5"],

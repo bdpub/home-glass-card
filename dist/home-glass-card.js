@@ -640,7 +640,9 @@ var WHY = {
   night_cap: "Night: bedrooms stay quiet",
   sensor_offline: "Room sensor offline",
   alert: "PM2.5 alert active (1-hour mean)",
-  normal: "Back to normal"
+  normal: "Back to normal",
+  odor: "Smell in a dark room",
+  odor_clear: "Smell cleared"
 };
 var BY = { pm25_auto: "Purifiers follow PM2.5", air_control: "Air control" };
 var num = (x) => typeof x === "number" ? Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10) : "";
@@ -653,6 +655,8 @@ function askText(e) {
 }
 function reasonText(e) {
   const d = e.d ?? {};
+  if (e.why === "odor" || e.why === "odor_clear")
+    return [WHY[e.why], typeof d.voc === "number" ? `VOC ${Math.round(d.voc)}` : ""].filter(Boolean).join(" · ");
   if (WHY[e.why])
     return WHY[e.why];
   if (typeof d.pm === "number") {
