@@ -10,7 +10,7 @@ const items = pairEntries(
     ...parseEntries([r({ t: "cmd", req: "Turbo", why: "PM2.5 28 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 0)], "Living Room"),
     ...parseEntries([r({ t: "chg", from: "Auto · Low speed", to: "Offline", why: "went offline (power or Wi-Fi)" }, 10)], "Bedroom"),
     ...parseEntries([r({ t: "chg", from: "Auto · Low speed", to: "Auto · Sleep speed", why: "Winix Auto (odor)" }, 20)], "Andrew's Room"),
-    ...parseEntries([r({ t: "plan", req: "Turbo", why: "PM2.5 105", by: "Air control (shadow)" }, 30)], "Living Room"),
+    ...parseEntries([r({ t: "plan", req: "High", why: "PM2.5 105", by: "Air control (shadow)" }, 30)], "Living Room"),
   ],
   now,
 );

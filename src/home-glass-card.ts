@@ -4,7 +4,8 @@
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
 import { chem, homeCss, renderHome, renderSheet, spoken } from "./home-layout";
 import { hideTabs, navCss, releaseTabs, renderNav } from "./nav";
-import { type Item, type Meta, type MetaOf, type RawState, type StatusText, historyCss, openProblem, pairEntries, parseEntries, renderHistoryButton, renderHistoryList, setMe } from "./history";
+import { type Item, type Meta, type MetaOf, type RawState, type StatusText, eventSheetCss, historyCss, itemKey, openProblem, pairEntries, parseEntries, renderEventSheet, renderHistoryButton, renderHistoryList, setMe } from "./history";
+import { sheetCss } from "./sheet";
 import { type Filter, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 import { esc } from "./util";
@@ -131,6 +132,15 @@ class HomeGlassCard extends HTMLElement {
         d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "");
         d.showModal();
         d.querySelector<HTMLElement>("#sh-t")?.focus(); // the title, not Close: announces the sheet, no focus ring on touch
+      } else if (kind === "event") {
+        // an Activity row: every record behind that event, read-only
+        const d = this.root.querySelector<HTMLDialogElement>("dialog.sheet");
+        const item = this.historyItems().find((i) => itemKey(i) === arg);
+        if (!d || !item) return;
+        this.opener = (e.target as HTMLElement).closest<HTMLElement>("[data-go]") ?? undefined;
+        d.innerHTML = renderEventSheet(item, this.metaOf()(item), Date.now());
+        d.showModal();
+        d.querySelector<HTMLElement>("#sh-t")?.focus();
       } else if (kind === "close") {
         this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
       } else if (kind === "run") {
@@ -171,17 +181,23 @@ class HomeGlassCard extends HTMLElement {
     if (!out || redrawControls) {
       const focused = this.root.activeElement as HTMLElement | null;
       const key = focused?.dataset?.f;
-      this.root.innerHTML = `<style>${activityCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div>`;
+      this.root.innerHTML = `<style>${activityCss}${sheetCss}${eventSheetCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+      this.wireSheet(this.root.querySelector<HTMLDialogElement>("dialog.sheet")!);
       if (key) this.root.querySelector<HTMLElement>(`[data-f="${key}"]`)?.focus(); // keep the menu focused for VoiceOver
     } else out.innerHTML = results;
   }
 
-  /** Backdrop tap closes the sheet (Esc is native); focus returns to the Status head. */
+  /** Backdrop tap closes the sheet (Esc is native); focus returns to what opened it (the row, or the Status head). */
+  private opener?: HTMLElement;
   private wireSheet(d: HTMLDialogElement) {
     d.addEventListener("click", (e) => {
       if (e.target === d) d.close();
     });
-    d.addEventListener("close", () => this.root.querySelector<HTMLElement>('[data-go="sheet:limits"]')?.focus());
+    d.addEventListener("close", () => {
+      const back = this.opener?.isConnected ? this.opener : this.root.querySelector<HTMLElement>('[data-go="sheet:limits"]');
+      this.opener = undefined;
+      back?.focus();
+    });
   }
 
   // ---- layout: nav (bottom tab bar) ----
@@ -297,9 +313,10 @@ class HomeGlassCard extends HTMLElement {
     }
     const now = Date.now();
     const items = this.historyItems();
-    this.root.innerHTML = `<style>${historyCss}</style>${
+    if (c.mode === "list" && this.root.querySelector("dialog.sheet[open]")) return; // details open: don't redraw under it
+    this.root.innerHTML = `<style>${historyCss}${sheetCss}${eventSheetCss}</style>${
       c.mode === "list"
-        ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf())
+        ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) + `<dialog class="sheet" aria-labelledby="sh-t"></dialog>`
         : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())
     }`;
   }

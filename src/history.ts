@@ -33,9 +33,16 @@ export type Entry =
 
 export type Status = "applied" | "waiting" | "not-applied";
 
-/** A command with its observed result (if any), or a change no command explains. */
+type Cmd = Extract<Entry, { kind: "cmd" }>;
+type Chg = Extract<Entry, { kind: "chg" }>;
+type Plan = Extract<Entry, { kind: "plan" }>;
+
+/**
+ * One event: a command with everything that belongs to it (the decision behind it, repeats sent while it settled,
+ * the states observed on the way, and the observed state that confirms it), or a change / plan nothing explains.
+ */
 export type Item =
-  | { kind: "cmd"; entry: Extract<Entry, { kind: "cmd" }>; status: Status; result?: Extract<Entry, { kind: "chg" }> }
+  | { kind: "cmd"; entry: Cmd; status: Status; result?: Chg; plans: Plan[]; between: Chg[]; repeats: Cmd[] }
   | { kind: "chg"; entry: Extract<Entry, { kind: "chg" }> }
   | { kind: "plan"; entry: Extract<Entry, { kind: "plan" }> };
 
@@ -69,31 +76,49 @@ export function parseEntries(rows: RawState[], source?: string): Entry[] {
   return out.sort((a, b) => a.time - b.time);
 }
 
+/** Does an observed state carry out a request? ("Medium" ← "Manual · Medium speed"; "Auto" ← "Auto · Sleep speed") */
+export function fulfils(e: Cmd, to: string): boolean {
+  const w = askText(e).toLowerCase();
+  if (w.includes("plasmawave off")) return !to.includes("PlasmaWave") && to !== "Off" && to !== "Offline";
+  if (w.endsWith("auto") || w.includes("(auto)")) return to.startsWith("Auto");
+  const speed = ["sleep", "low", "medium", "high", "turbo"].find((x) => w.split(/[^a-z]+/).includes(x));
+  return !!speed && new RegExp(`\\b${speed}\\b`, "i").test(to);
+}
+
 /**
- * Pair each command with the first observed change within `windowMs` after it (that change is its result).
- * A command without one is "waiting" until the window passes, then "not-applied". Newest first.
+ * Group the log into events. A command owns: the decision behind it (a plan with the same request from the same
+ * log within 2 min), repeats sent while it settled, every state observed after it up to the first one that carries
+ * it out (its result; "applied"), all within `windowMs`. Without a result it is "waiting", then "not-applied".
+ * Everything else stands alone. Newest first. Nothing is dropped: grouping is presentation.
  */
 // 6 min: Home Assistant polls Winix's cloud about every 5 min, so an applied command can take that long to show
 export function pairEntries(entries: Entry[], now: number, windowMs = 360_000): Item[] {
   const used = new Set<Entry>();
   const items: Item[] = [];
-  let prev: Extract<Entry, { kind: "cmd" }> | undefined;
+  let prev: Extract<Item, { kind: "cmd" }> | undefined;
   for (const e of entries) {
     if (e.kind !== "cmd") continue;
-    // the same request again from the same source while the first was still settling (Winix's cloud can take a
-    // minute): one command, shown once
-    const repeat = prev && prev.source === e.source && askText(prev) === askText(e) && e.time - prev.time <= windowMs;
-    if (repeat) continue;
-    prev = e;
-    // a command's result is the first change of the SAME log (device) observed within the window
-    const result = entries.find((c) => c.kind === "chg" && c.source === e.source && !used.has(c) && c.time >= e.time && c.time - e.time <= windowMs) as
-      | Extract<Entry, { kind: "chg" }>
-      | undefined;
-    if (result) used.add(result);
-    items.push({ kind: "cmd", entry: e, result, status: result ? "applied" : now - e.time > windowMs ? "not-applied" : "waiting" });
+    // the same request again from the same source while the first was still settling: part of the first event
+    if (prev && prev.entry.source === e.source && askText(prev.entry) === askText(e) && e.time - prev.entry.time <= windowMs) {
+      prev.repeats.push(e);
+      used.add(e);
+      continue;
+    }
+    const mine = (c: Entry) => c.source === e.source && !used.has(c);
+    const seen = entries.filter((c): c is Chg => c.kind === "chg" && mine(c) && c.time >= e.time && c.time - e.time <= windowMs);
+    const result = seen.find((c) => fulfils(e, c.to));
+    const between = result ? seen.filter((c) => c.time <= result.time && c !== result) : seen;
+    const plans = entries.filter((p): p is Plan => p.kind === "plan" && mine(p) && askText(p) === askText(e) && Math.abs(p.time - e.time) <= 120_000);
+    for (const c of [...between, ...(result ? [result] : []), ...plans]) used.add(c);
+    const item: Extract<Item, { kind: "cmd" }> = {
+      kind: "cmd", entry: e, result, plans, between, repeats: [],
+      status: result ? "applied" : now - e.time > windowMs ? "not-applied" : "waiting",
+    };
+    items.push(item);
+    prev = item;
   }
   for (const e of entries) if (e.kind === "chg" && !used.has(e)) items.push({ kind: "chg", entry: e });
-  for (const e of entries) if (e.kind === "plan") items.push({ kind: "plan", entry: e });
+  for (const e of entries) if (e.kind === "plan" && !used.has(e)) items.push({ kind: "plan", entry: e });
   const t = (i: Item) => (i.kind === "cmd" ? (i.result?.time ?? i.entry.time) : i.entry.time);
   return items.sort((a, b) => t(b) - t(a));
 }
@@ -462,9 +487,12 @@ export function renderHistoryButton(items: Item[], now: number, name: string, go
   }"></ha-icon></span><span class="tx">${body}</span></button>`;
 }
 
+/** A stable key for an event (its log, time and kind), so a tap can find it again after a re-render. */
+export const itemKey = (i: Item) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
+
 /**
  * One event on the timeline: device · room and the time, what changed (flag first), why, who asked · result.
- * When the log knows its device, the row is a button that opens it (HA's more-info: controls and history).
+ * A tap opens the event's details: every record behind it, read-only.
  */
 export function renderRow(i: Item, m: Meta, withRoom = true): string {
   const r = describe(i);
@@ -476,9 +504,7 @@ export function renderRow(i: Item, m: Meta, withRoom = true): string {
   )}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${
     b ? `<span class="b">${esc(b)}</span>` : ""
   }`;
-  const row = m.entity
-    ? `<button class="evb" data-go="more-info:${esc(m.entity)}" aria-label="${esc(spoken)}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`
-    : `<div class="evb">${inner}</div>`;
+  const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
   return `<li class="ev ${r.tone}">${row}</li>`;
 }
 
@@ -508,4 +534,68 @@ export function renderRows(items: Item[], now: number, metaOf: MetaOf, title: st
 export function renderHistoryList(items: Item[], now: number, title: string, metaOf: MetaOf = noMeta): string {
   if (!items.length) return `<div class="hl"><p class="empty">No changes recorded yet.</p></div>`;
   return renderRows(items, now, metaOf, title);
+}
+
+// ---------- an event's details (read-only) ----------
+
+const clockS = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+
+interface Record_ {
+  t: number;
+  kind: string; // Decided, Command sent, Sent again, Observed, Changed
+  text: string;
+  note?: string;
+  ok?: boolean;
+}
+
+/** Every record behind one event, in time order: what was decided, sent, observed, and what confirmed it. */
+export function eventRecords(i: Item, windowMs = 360_000): Record_[] {
+  const ask = (e: Cmd | Plan) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  if (i.kind === "chg") {
+    const c = i.entry;
+    return [{ t: c.time, kind: "Changed", text: c.from ? `${c.from} → ${c.to}` : c.to, note: causeOf(c).text || undefined }];
+  }
+  if (i.kind === "plan") return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: "not sent (shadow)" }];
+  const out: Record_[] = [
+    // a decision that was carried out isn't "shadow" any more: name who decided, without the mode
+    ...i.plans.map((p) => ({ t: p.time, kind: "Decided", text: `${byText({ ...p, d: { ...p.d, mode: undefined } })}: ${ask(p)}` })),
+    { t: i.entry.time, kind: "Command sent", text: `${byText(i.entry)}: ${ask(i.entry)}` },
+    ...i.repeats.map((c) => ({ t: c.time, kind: "Sent again", text: askText(c), note: "while the first was still settling" })),
+    ...i.between.map((c) => ({ t: c.time, kind: "Observed", text: c.to, note: "on the way (Winix catching up)" })),
+    ...(i.result ? [{ t: i.result.time, kind: "Observed", text: i.result.to, note: "confirmed", ok: true }] : []),
+  ];
+  out.sort((a, b) => a.t - b.t);
+  if (i.status === "waiting") out.push({ t: i.entry.time + windowMs, kind: "Waiting", text: "for Winix to report the new state (about every 5 min)" });
+  if (i.status === "not-applied") out.push({ t: i.entry.time + windowMs, kind: "Not applied", text: "no matching state seen within 6 min" });
+  return out;
+}
+
+export const eventSheetCss = `
+  .shx { border: 0; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; color: var(--primary-text-color);
+         background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); }
+  .shx:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .rec { list-style: none; margin: 0; padding: 4px 0 8px; }
+  .rec li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
+  .rec li:first-child { border-top: 0; }
+  .rec .rt { font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rec .rk { font-size: 14px; line-height: 22px; font-weight: 600; }
+  .rec .rx { grid-column: 2; font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+  .rec .rn { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .rec .ok .rn { color: var(--primary-text-color); font-weight: 600; }
+  .shsub { margin: 0; padding: 8px 0 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+`;
+
+/** The sheet for one event: title says what it did; the list shows every record behind it. No controls. */
+export function renderEventSheet(i: Item, m: Meta, now: number): string {
+  const r = describe(i);
+  const title = [r.flag, r.what, r.note].filter(Boolean).join(" · ");
+  const sub = [placeOf(m), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
+  const recs = eventRecords(i)
+    .map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${
+      x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""
+    }</li>`)
+    .join("");
+  return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(
+    sub,
+  )}</p><ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
 }

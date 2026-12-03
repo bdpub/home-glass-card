@@ -212,6 +212,20 @@ function homeView(config, states, forecastToday) {
 // src/util.ts
 var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+// src/sheet.ts
+var sheetCss = `
+  dialog.sheet { box-sizing: border-box; width: 100%; max-width: 480px; max-height: 85vh; margin: auto auto 0; padding: 0; border: 0;
+                 border-radius: 16px 16px 0 0; background: var(--card-background-color); color: var(--primary-text-color);
+                 font-family: inherit; overflow: hidden; }
+  dialog.sheet::backdrop { background: rgba(0,0,0,.45); }
+  .sh { display: flex; flex-direction: column; max-height: 85vh; }
+  .shh { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--divider-color); }
+  .shh h2:focus { outline: none; }
+  .shh h2 { flex: 1; margin: 0; font-size: 17px; line-height: 24px; font-weight: 700; }
+  .shx { width: auto; min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 15px; font-weight: 600; }
+  .shb { overflow-y: auto; padding: 0 16px max(16px, env(safe-area-inset-bottom)); }
+`;
+
 // src/home-layout.ts
 var homeCss = `
   .home { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
@@ -282,16 +296,7 @@ var homeCss = `
   .sha { display: flex; justify-content: space-between; align-items: center; min-height: 48px; margin-top: 8px; padding: 0 16px; border-radius: 12px;
          background: rgba(var(--rgb-primary-text-color, 95,99,104), .08); font-size: 15px; font-weight: 600; }
   /* "Limits crossed" bottom sheet (native <dialog>, outside the re-rendered part) */
-  dialog.sheet { box-sizing: border-box; width: 100%; max-width: 480px; max-height: 85vh; margin: auto auto 0; padding: 0; border: 0;
-                 border-radius: 16px 16px 0 0; background: var(--card-background-color); color: var(--primary-text-color);
-                 font-family: inherit; overflow: hidden; }
-  dialog.sheet::backdrop { background: rgba(0,0,0,.45); }
-  .sh { display: flex; flex-direction: column; max-height: 85vh; }
-  .shh { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--divider-color); }
-  .shh h2:focus { outline: none; }
-  .shh h2 { flex: 1; margin: 0; font-size: 17px; line-height: 24px; font-weight: 700; }
-  .shx { width: auto; min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 15px; font-weight: 600; }
-  .shb { overflow-y: auto; padding: 0 16px max(16px, env(safe-area-inset-bottom)); }
+  ${sheetCss}
   .shs { font-size: 14px; line-height: 20px; font-weight: 700; margin: 0; padding: 12px 0 0; }
   .shs.warning .gl { color: var(--error-color); } .shs.caution .gl { color: var(--warning-color); } .shs.offline .gl { color: var(--secondary-text-color); }
   .shi { padding: 8px 0 0 1.25em; border-bottom: 1px solid var(--divider-color); }
@@ -505,6 +510,15 @@ function parseEntries(rows, source) {
   }
   return out.sort((a, b) => a.time - b.time);
 }
+function fulfils(e, to) {
+  const w = askText(e).toLowerCase();
+  if (w.includes("plasmawave off"))
+    return !to.includes("PlasmaWave") && to !== "Off" && to !== "Offline";
+  if (w.endsWith("auto") || w.includes("(auto)"))
+    return to.startsWith("Auto");
+  const speed = ["sleep", "low", "medium", "high", "turbo"].find((x) => w.split(/[^a-z]+/).includes(x));
+  return !!speed && new RegExp(`\\b${speed}\\b`, "i").test(to);
+}
 function pairEntries(entries, now, windowMs = 360000) {
   const used = new Set;
   const items = [];
@@ -512,20 +526,35 @@ function pairEntries(entries, now, windowMs = 360000) {
   for (const e of entries) {
     if (e.kind !== "cmd")
       continue;
-    const repeat = prev && prev.source === e.source && askText(prev) === askText(e) && e.time - prev.time <= windowMs;
-    if (repeat)
+    if (prev && prev.entry.source === e.source && askText(prev.entry) === askText(e) && e.time - prev.entry.time <= windowMs) {
+      prev.repeats.push(e);
+      used.add(e);
       continue;
-    prev = e;
-    const result = entries.find((c) => c.kind === "chg" && c.source === e.source && !used.has(c) && c.time >= e.time && c.time - e.time <= windowMs);
-    if (result)
-      used.add(result);
-    items.push({ kind: "cmd", entry: e, result, status: result ? "applied" : now - e.time > windowMs ? "not-applied" : "waiting" });
+    }
+    const mine = (c) => c.source === e.source && !used.has(c);
+    const seen = entries.filter((c) => c.kind === "chg" && mine(c) && c.time >= e.time && c.time - e.time <= windowMs);
+    const result = seen.find((c) => fulfils(e, c.to));
+    const between = result ? seen.filter((c) => c.time <= result.time && c !== result) : seen;
+    const plans = entries.filter((p) => p.kind === "plan" && mine(p) && askText(p) === askText(e) && Math.abs(p.time - e.time) <= 120000);
+    for (const c of [...between, ...result ? [result] : [], ...plans])
+      used.add(c);
+    const item = {
+      kind: "cmd",
+      entry: e,
+      result,
+      plans,
+      between,
+      repeats: [],
+      status: result ? "applied" : now - e.time > windowMs ? "not-applied" : "waiting"
+    };
+    items.push(item);
+    prev = item;
   }
   for (const e of entries)
     if (e.kind === "chg" && !used.has(e))
       items.push({ kind: "chg", entry: e });
   for (const e of entries)
-    if (e.kind === "plan")
+    if (e.kind === "plan" && !used.has(e))
       items.push({ kind: "plan", entry: e });
   const t = (i) => i.kind === "cmd" ? i.result?.time ?? i.entry.time : i.entry.time;
   return items.sort((a, b) => t(b) - t(a));
@@ -825,13 +854,14 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
   }
   return `<button class="hb ${r?.tone ?? ""}" data-go="${esc(go)}" aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${r?.tone === "alert" ? "mdi:alert-outline" : "mdi:history"}"></ha-icon></span><span class="tx">${body}</span></button>`;
 }
+var itemKey = (i) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
 function renderRow(i, m, withRoom = true) {
   const r = describe(i);
   const place = placeOf(m, withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
   const spoken = [place, r.flag, r.what.replace(/ → /g, " to "), r.cause.text, b, clock(r.time)].filter(Boolean).join(". ");
   const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(clock(r.time))}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${b ? `<span class="b">${esc(b)}</span>` : ""}`;
-  const row = m.entity ? `<button class="evb" data-go="more-info:${esc(m.entity)}" aria-label="${esc(spoken)}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>` : `<div class="evb">${inner}</div>`;
+  const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
   return `<li class="ev ${r.tone}">${row}</li>`;
 }
 function dayHeading(ms, now) {
@@ -856,6 +886,50 @@ function renderHistoryList(items, now, title, metaOf = noMeta) {
   if (!items.length)
     return `<div class="hl"><p class="empty">No changes recorded yet.</p></div>`;
   return renderRows(items, now, metaOf, title);
+}
+var clockS = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+function eventRecords(i, windowMs = 360000) {
+  const ask = (e) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  if (i.kind === "chg") {
+    const c = i.entry;
+    return [{ t: c.time, kind: "Changed", text: c.from ? `${c.from} → ${c.to}` : c.to, note: causeOf(c).text || undefined }];
+  }
+  if (i.kind === "plan")
+    return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: "not sent (shadow)" }];
+  const out = [
+    ...i.plans.map((p) => ({ t: p.time, kind: "Decided", text: `${byText({ ...p, d: { ...p.d, mode: undefined } })}: ${ask(p)}` })),
+    { t: i.entry.time, kind: "Command sent", text: `${byText(i.entry)}: ${ask(i.entry)}` },
+    ...i.repeats.map((c) => ({ t: c.time, kind: "Sent again", text: askText(c), note: "while the first was still settling" })),
+    ...i.between.map((c) => ({ t: c.time, kind: "Observed", text: c.to, note: "on the way (Winix catching up)" })),
+    ...i.result ? [{ t: i.result.time, kind: "Observed", text: i.result.to, note: "confirmed", ok: true }] : []
+  ];
+  out.sort((a, b) => a.t - b.t);
+  if (i.status === "waiting")
+    out.push({ t: i.entry.time + windowMs, kind: "Waiting", text: "for Winix to report the new state (about every 5 min)" });
+  if (i.status === "not-applied")
+    out.push({ t: i.entry.time + windowMs, kind: "Not applied", text: "no matching state seen within 6 min" });
+  return out;
+}
+var eventSheetCss = `
+  .shx { border: 0; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; color: var(--primary-text-color);
+         background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); }
+  .shx:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .rec { list-style: none; margin: 0; padding: 4px 0 8px; }
+  .rec li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
+  .rec li:first-child { border-top: 0; }
+  .rec .rt { font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rec .rk { font-size: 14px; line-height: 22px; font-weight: 600; }
+  .rec .rx { grid-column: 2; font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+  .rec .rn { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .rec .ok .rn { color: var(--primary-text-color); font-weight: 600; }
+  .shsub { margin: 0; padding: 8px 0 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+`;
+function renderEventSheet(i, m, now) {
+  const r = describe(i);
+  const title = [r.flag, r.what, r.note].filter(Boolean).join(" · ");
+  const sub = [placeOf(m), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
+  const recs = eventRecords(i).map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""}</li>`).join("");
+  return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(sub)}</p><ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
 }
 
 // src/activity.ts
@@ -1053,6 +1127,15 @@ class HomeGlassCard extends HTMLElement {
         d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "");
         d.showModal();
         d.querySelector("#sh-t")?.focus();
+      } else if (kind === "event") {
+        const d = this.root.querySelector("dialog.sheet");
+        const item = this.historyItems().find((i) => itemKey(i) === arg);
+        if (!d || !item)
+          return;
+        this.opener = e.target.closest("[data-go]") ?? undefined;
+        d.innerHTML = renderEventSheet(item, this.metaOf()(item), Date.now());
+        d.showModal();
+        d.querySelector("#sh-t")?.focus();
       } else if (kind === "close") {
         this.root.querySelector("dialog.sheet")?.close();
       } else if (kind === "run") {
@@ -1091,18 +1174,24 @@ class HomeGlassCard extends HTMLElement {
     if (!out || redrawControls) {
       const focused = this.root.activeElement;
       const key = focused?.dataset?.f;
-      this.root.innerHTML = `<style>${activityCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div>`;
+      this.root.innerHTML = `<style>${activityCss}${sheetCss}${eventSheetCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+      this.wireSheet(this.root.querySelector("dialog.sheet"));
       if (key)
         this.root.querySelector(`[data-f="${key}"]`)?.focus();
     } else
       out.innerHTML = results;
   }
+  opener;
   wireSheet(d) {
     d.addEventListener("click", (e) => {
       if (e.target === d)
         d.close();
     });
-    d.addEventListener("close", () => this.root.querySelector('[data-go="sheet:limits"]')?.focus());
+    d.addEventListener("close", () => {
+      const back = this.opener?.isConnected ? this.opener : this.root.querySelector('[data-go="sheet:limits"]');
+      this.opener = undefined;
+      back?.focus();
+    });
   }
   hiding = false;
   onLocation = () => {
@@ -1219,7 +1308,9 @@ class HomeGlassCard extends HTMLElement {
     }
     const now = Date.now();
     const items = this.historyItems();
-    this.root.innerHTML = `<style>${historyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())}`;
+    if (c.mode === "list" && this.root.querySelector("dialog.sheet[open]"))
+      return;
+    this.root.innerHTML = `<style>${historyCss}${sheetCss}${eventSheetCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) + `<dialog class="sheet" aria-labelledby="sh-t"></dialog>` : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())}`;
   }
   setConfig(config) {
     this.config = validate(config);

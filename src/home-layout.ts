@@ -7,6 +7,7 @@
 // Every interactive element carries data-go: "path:/x", "more-info:entity", "run:script.x", "sheet:limits" or "close:sheet".
 import { type CardConfig, type HomeView, type Problem, type Reading, type Severity, actionsOf } from "./model";
 import { esc } from "./util";
+import { sheetCss } from "./sheet";
 
 export const homeCss = `
   .home { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
@@ -77,16 +78,7 @@ export const homeCss = `
   .sha { display: flex; justify-content: space-between; align-items: center; min-height: 48px; margin-top: 8px; padding: 0 16px; border-radius: 12px;
          background: rgba(var(--rgb-primary-text-color, 95,99,104), .08); font-size: 15px; font-weight: 600; }
   /* "Limits crossed" bottom sheet (native <dialog>, outside the re-rendered part) */
-  dialog.sheet { box-sizing: border-box; width: 100%; max-width: 480px; max-height: 85vh; margin: auto auto 0; padding: 0; border: 0;
-                 border-radius: 16px 16px 0 0; background: var(--card-background-color); color: var(--primary-text-color);
-                 font-family: inherit; overflow: hidden; }
-  dialog.sheet::backdrop { background: rgba(0,0,0,.45); }
-  .sh { display: flex; flex-direction: column; max-height: 85vh; }
-  .shh { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--divider-color); }
-  .shh h2:focus { outline: none; }
-  .shh h2 { flex: 1; margin: 0; font-size: 17px; line-height: 24px; font-weight: 700; }
-  .shx { width: auto; min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 15px; font-weight: 600; }
-  .shb { overflow-y: auto; padding: 0 16px max(16px, env(safe-area-inset-bottom)); }
+  ${sheetCss}
   .shs { font-size: 14px; line-height: 20px; font-weight: 700; margin: 0; padding: 12px 0 0; }
   .shs.warning .gl { color: var(--error-color); } .shs.caution .gl { color: var(--warning-color); } .shs.offline .gl { color: var(--secondary-text-color); }
   .shi { padding: 8px 0 0 1.25em; border-bottom: 1px solid var(--divider-color); }

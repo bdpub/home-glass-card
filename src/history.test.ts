@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { causeOf, classifyCause, describe as row, diffActivity, pairEntries, parseEntries, relative, renderRow, setMe, summary } from "./history";
+import { causeOf, classifyCause, describe as row, diffActivity, eventRecords, fulfils, pairEntries, parseEntries, relative, renderEventSheet, renderRow, setMe, summary } from "./history";
 
 describe("activity log presentation", () => {
   test("diffActivity", () => {
@@ -58,14 +58,14 @@ describe("activity log presentation", () => {
     const at = (o: object, t: number) => ({ s: JSON.stringify(o), lc: 1_800_000_000 + t });
     const e = parseEntries([
       at({ t: "cmd", req: "turbo", pm: 32.4, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }, 0),
-      at({ t: "cmd", req: "auto", pm: 8.04, op: "lt", lim: 10, by: "pm25_auto" }, 1),
-      at({ t: "cmd", req: "auto", on: 1, why: "fan_off", by: "pm25_auto" }, 2),
-      at({ t: "plan", req: "turbo", pm: 105, op: "ge", lim: 37.5, ref: "WHO-IT3", by: "air_control", mode: "shadow" }, 3),
-      at({ t: "plan", req: "notify", tier: "Very high", lvl: "critical", all: 1, pm: 123.4, avg: "1h", by: "air_control", mode: "shadow" }, 4),
-      at({ t: "plan", req: "medium", why: "night_cap", pm: 30, by: "air_control", mode: "shadow" }, 5),
-      at({ t: "cmd", req: "Turbo", why: "PM2.5 32 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 6),
-      at({ t: "plan", req: "medium", why: "odor", voc: 211, by: "air_control", mode: "shadow" }, 7),
-      at({ t: "plan", req: "auto", why: "odor_clear", voc: 105, by: "air_control", mode: "shadow" }, 8),
+      at({ t: "cmd", req: "auto", pm: 8.04, op: "lt", lim: 10, by: "pm25_auto" }, 1000),
+      at({ t: "cmd", req: "auto", on: 1, why: "fan_off", by: "pm25_auto" }, 2000),
+      at({ t: "plan", req: "turbo", pm: 105, op: "ge", lim: 37.5, ref: "WHO-IT3", by: "air_control", mode: "shadow" }, 3000),
+      at({ t: "plan", req: "notify", tier: "Very high", lvl: "critical", all: 1, pm: 123.4, avg: "1h", by: "air_control", mode: "shadow" }, 4000),
+      at({ t: "plan", req: "medium", why: "night_cap", pm: 30, by: "air_control", mode: "shadow" }, 5000),
+      at({ t: "cmd", req: "Turbo", why: "PM2.5 32 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 6000),
+      at({ t: "plan", req: "medium", why: "odor", voc: 211, by: "air_control", mode: "shadow" }, 7000),
+      at({ t: "plan", req: "auto", why: "odor_clear", voc: 105, by: "air_control", mode: "shadow" }, 8000),
     ]);
     const v5 = pairEntries(parseEntries([
       at({ t: "cmd", req: "medium", why: "voc_burst", voc: 262, base: 89, by: "pm25_auto" }, 0),
@@ -81,7 +81,7 @@ describe("activity log presentation", () => {
       "Smell in a dark room · Winix odor Fair",
       "Smell in a dark room: 45 min limit",
     ]);
-    const rows = pairEntries(e, 1_800_000_000_000 + 10_000).map((i) => row(i));
+    const rows = pairEntries(e, 1_800_000_000_000 + 10_000_000).map((i) => row(i)); // entries 1000 s apart: separate events
     expect(rows.map((r) => [r.what, r.cause.text, r.by]).reverse().slice(-2)).toEqual([
       ["Medium", "Smell in a dark room · VOC 211", "Air control (shadow)"],
       ["Auto", "Smell cleared · VOC 105", "Air control (shadow)"],
@@ -96,14 +96,15 @@ describe("activity log presentation", () => {
       ["Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", "Purifiers follow PM2.5"],
     ]);
   });
-  test("timeline row: device · room first, time, what, why; a known device makes the row open it", () => {
+  test("timeline row: device · room first, time, what, why; a tap opens the event's details (read-only, no controls)", () => {
     const [i] = pairEntries(parseEntries([{ s: JSON.stringify({ t: "chg", from: 40, to: "off", src: "outside" }), lc: 1_800_000_000 }]), 1_800_000_600_000);
     const html = renderRow(i!, { room: "Hallway", device: "Front door", type: "light", entity: "light.hallway_front_door" });
-    expect(html).toContain('data-go="more-info:light.hallway_front_door"');
+    expect(html).toContain('data-go="event:|1800000000000|chg"');
+    expect(html).not.toContain("more-info");
     expect(html).toContain('<span class="pl">Front door · Hallway</span>');
     expect(html).toContain('mdi:lightbulb-outline');
     expect(html).toContain('aria-label="Front door · Hallway. Turned off. Hue app, Apple Home or Siri.');
-    expect(renderRow(i!, { room: "Hallway", device: "Front door", type: "light" })).not.toContain("<button");
+
   });
   test("summary reads as sentences", () => {
     const T0 = 1_800_000_000;
@@ -112,5 +113,66 @@ describe("activity log presentation", () => {
     expect(summary(items, (T0 + 120) * 1000, () => ({ room: "Living Room", device: "Purifier", type: "purifier" }))).toBe("Purifier · Living Room. Low to Sleep speed. Winix Auto (odor). 2 min ago");
     const c = pairEntries(parseEntries([r({ t: "cmd", req: "Turbo", why: "PM2.5 32", by: "P" }, 0), r({ t: "chg", from: "Auto · Low speed", to: "Manual · Turbo", why: "" }, 2)]), (T0 + 60) * 1000);
     expect(row(c[0]!)).toMatchObject({ what: "Turbo", note: "applied in 2 s", tone: "normal" });
+  });
+});
+
+describe("events: one row per event, every record behind it in the details", () => {
+  // last night's 1:07 AM burst, as recorded: decision, command, three observations (one of them stale), confirmed
+  const T = 1_800_000_000;
+  const at = (o: object, t: number) => ({ s: JSON.stringify(o), lc: T + t });
+  const rows = [
+    at({ t: "cmd", req: "medium", why: "voc_burst", voc: 203, base: 113, by: "pm25_auto" }, 0),
+    at({ t: "chg", from: "Auto · Sleep speed", to: "Manual · Low speed", src: "" }, 1),
+    at({ t: "plan", req: "medium", why: "voc_burst", voc: 212, base: 113, by: "air_control", mode: "shadow" }, 50),
+    at({ t: "chg", from: "Manual · Low speed", to: "Auto · Sleep speed", src: "winix_unit" }, 20),
+    at({ t: "chg", from: "Auto · Sleep speed", to: "Manual · Medium speed", src: "winix_unit" }, 61),
+  ];
+  const now = (T + 900) * 1000;
+  const items = pairEntries(parseEntries(rows, "lr"), now);
+
+  test("the list shows one row: Medium · VOC burst · applied in 61 s", () => {
+    expect(items).toHaveLength(1);
+    const r = row(items[0]!);
+    expect([r.what, r.cause.text, r.note]).toEqual(["Medium", "VOC burst · 203 (usual 113)", "applied in 61 s"]);
+  });
+
+  test("applied means the first observation that carries the request out (not the first change)", () => {
+    const i = items[0] as Extract<(typeof items)[number], { kind: "cmd" }>;
+    expect(i.result?.to).toBe("Manual · Medium speed");
+    expect(i.between.map((c) => c.to)).toEqual(["Manual · Low speed", "Auto · Sleep speed"]);
+    expect(i.plans).toHaveLength(1);
+  });
+
+  test("the details list every record in time order, read-only", () => {
+    const recs = eventRecords(items[0]!);
+    expect(recs.map((x) => x.kind)).toEqual(["Command sent", "Observed", "Observed", "Decided", "Observed"]);
+    expect(recs.at(-1)).toMatchObject({ text: "Manual · Medium speed", note: "confirmed", ok: true });
+    expect(recs[2]).toMatchObject({ text: "Auto · Sleep speed", note: "on the way (Winix catching up)" });
+    expect(recs[3]!.text).toBe("Air control: Medium · VOC burst · 212 (usual 113)"); // carried out: not "(shadow)"
+    const html = renderEventSheet(items[0]!, { room: "Living Room", device: "Purifier", type: "purifier", entity: "fan.winix_living_room" }, now);
+    expect(html).toContain("Medium · applied in 61 s");
+    expect(html).toContain("Purifier · Living Room");
+    expect(html).not.toContain("more-info"); // no controls in the Activity log
+    expect(html).toContain('data-go="close:sheet"');
+  });
+
+  test("a command never confirmed keeps its observations and says so", () => {
+    const lone = pairEntries(parseEntries([at({ t: "cmd", req: "medium", why: "voc_burst", voc: 203, base: 113, by: "pm25_auto" }, 0),
+      at({ t: "chg", from: "Auto · Sleep speed", to: "Auto · Low speed", src: "winix_auto" }, 30)], "lr"), now);
+    expect(lone).toHaveLength(1);
+    expect(eventRecords(lone[0]!).at(-1)).toMatchObject({ kind: "Not applied" });
+  });
+
+  test("fulfils: speeds, Auto, PlasmaWave off, older text requests", () => {
+    const c = (req: string, extra: object = {}) => parseEntries([at({ t: "cmd", req, by: "x", ...extra }, 0)])[0] as any;
+    expect(fulfils(c("medium"), "Manual · Medium speed")).toBe(true);
+    expect(fulfils(c("medium"), "Manual · Low speed")).toBe(false);
+    expect(fulfils(c("turbo"), "Manual · Turbo")).toBe(true);
+    expect(fulfils(c("High speed"), "Manual · High speed")).toBe(true);
+    expect(fulfils(c("auto"), "Auto · Sleep speed")).toBe(true);
+    expect(fulfils(c("auto", { on: 1 }), "Auto · Low speed")).toBe(true);
+    expect(fulfils(c("On (Auto)"), "Auto · Low speed")).toBe(true);
+    expect(fulfils(c("plasmawave_off"), "Auto · Low speed")).toBe(true);
+    expect(fulfils(c("plasmawave_off"), "Auto + PlasmaWave · Low speed")).toBe(false);
   });
 });

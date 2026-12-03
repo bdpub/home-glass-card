@@ -116,10 +116,16 @@ A **plan** is what a controller *would* do (e.g. one running in shadow mode): la
 A **command** (what was asked, why, by whom) is paired with the first **change** observed within 6 minutes after
 it ("applied in 2 s"); without one it is labelled *Waiting…*, then *⚠ Not applied*. Writers only ever append.
 
+**Events, read-only.** The log is eventually consistent (Winix's cloud is polled about every 5 min and briefly reports
+old states), so every fact is recorded and the card groups them: one row per event. A command owns the decision
+behind it (a plan with the same request within 2 min), repeats sent while it settled, every state observed on the
+way, and the first observed state that carries it out ("applied in 61 s"). Tapping any row opens a sheet listing
+every record behind it with times to the second (Decided, Command sent, Observed … ✓ confirmed). No controls
+anywhere in the log.
+
 Lists are a timeline: a band per day ("Today · December 2"), then one row per event on a rail of device icons
 (bulb on/off, purifier, ⚠ for problems): **device · room** and the time, what changed ("Low → Sleep speed", "Turned
-on · 100%", "Went offline"), why, then who asked · the result. A log with a `target` makes its rows open that device
-(HA's more-info). "2 min ago" on buttons; labels, never colour alone.
+on · 100%", "Went offline"), why, then who asked · the result. Rows open the event's details. "2 min ago" on buttons; labels, never colour alone.
 
 Changes may store the cause as a code (`src`: user + `who`, automation / script + `name`, ha, outside, winix_auto,
 winix_unit, offline, online; optional `scene`) and light levels as numbers (`"to":100`, `"off"`, `"offline"`); the card
