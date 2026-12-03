@@ -73,7 +73,8 @@ export function parseEntries(rows: RawState[], source?: string): Entry[] {
  * Pair each command with the first observed change within `windowMs` after it (that change is its result).
  * A command without one is "waiting" until the window passes, then "not-applied". Newest first.
  */
-export function pairEntries(entries: Entry[], now: number, windowMs = 120_000): Item[] {
+// 6 min: Home Assistant polls Winix's cloud about every 5 min, so an applied command can take that long to show
+export function pairEntries(entries: Entry[], now: number, windowMs = 360_000): Item[] {
   const used = new Set<Entry>();
   const items: Item[] = [];
   let prev: Extract<Entry, { kind: "cmd" }> | undefined;

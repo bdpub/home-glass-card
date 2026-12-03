@@ -113,7 +113,7 @@ Codes the card words: `req` auto · medium · high · turbo · plasmawave_off ·
 `mode` shadow). Older entries written as text (`"req":"Turbo","why":"PM2.5 …"`) are shown as written.
 
 A **plan** is what a controller *would* do (e.g. one running in shadow mode): labelled "Plan", never paired.
-A **command** (what was asked, why, by whom) is paired with the first **change** observed within 2 minutes after
+A **command** (what was asked, why, by whom) is paired with the first **change** observed within 6 minutes after
 it ("applied in 2 s"); without one it is labelled *Waiting…*, then *⚠ Not applied*. Writers only ever append.
 
 Lists are a timeline: a band per day ("Today · December 2"), then one row per event on a rail of device icons

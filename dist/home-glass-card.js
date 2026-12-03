@@ -505,7 +505,7 @@ function parseEntries(rows, source) {
   }
   return out.sort((a, b) => a.time - b.time);
 }
-function pairEntries(entries, now, windowMs = 120000) {
+function pairEntries(entries, now, windowMs = 360000) {
   const used = new Set;
   const items = [];
   let prev;

@@ -326,11 +326,15 @@ describe("append-only purifier log (layout: history)", () => {
     expect(items[0]).toMatchObject({ kind: "cmd", status: "applied" });
     expect(summary(items, now)).toBe("Turbo. PM2.5 32 µg/m³ ≥ EU limit 25. 58 min ago");
   });
-  test("a command with no observed change: waiting within 2 minutes, then not applied", () => {
+  test("a command with no observed change: waiting within 6 minutes (Winix's cloud is polled ~5 min), then not applied", () => {
     const e = parseEntries([cmd("Turbo", "PM2.5 alert", 100)]);
-    expect(pairEntries(e, (T0 + 160) * 1000)[0]).toMatchObject({ status: "waiting" });
-    expect(pairEntries(e, (T0 + 300) * 1000)[0]).toMatchObject({ status: "not-applied" });
-    expect(summary(pairEntries(e, (T0 + 300) * 1000), (T0 + 300) * 1000)).toBe("Turbo not applied. PM2.5 alert. 3 min ago");
+    expect(pairEntries(e, (T0 + 400) * 1000)[0]).toMatchObject({ status: "waiting" });
+    expect(pairEntries(e, (T0 + 500) * 1000)[0]).toMatchObject({ status: "not-applied" });
+    expect(summary(pairEntries(e, (T0 + 500) * 1000), (T0 + 500) * 1000)).toBe("Turbo not applied. PM2.5 alert. 6 min ago");
+  });
+  test("a hand-back seen 5½ min later (one Winix poll) still counts as applied", () => {
+    const e = parseEntries([cmd("Auto", "x", 0), chg("Manual · Medium speed", "Auto · Sleep speed", "", 337)]);
+    expect(pairEntries(e, (T0 + 600) * 1000)[0]).toMatchObject({ kind: "cmd", status: "applied" });
   });
   test("a command repeated while the first was still settling is shown once, applied", () => {
     const items = pairEntries(parseEntries([cmd("Medium", "x", 0), cmd("Medium", "x", 64), chg("Auto · Sleep speed", "Manual · Medium speed", "", 65)]), now);
