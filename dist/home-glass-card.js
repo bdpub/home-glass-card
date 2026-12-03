@@ -508,9 +508,14 @@ function parseEntries(rows, source) {
 function pairEntries(entries, now, windowMs = 120000) {
   const used = new Set;
   const items = [];
+  let prev;
   for (const e of entries) {
     if (e.kind !== "cmd")
       continue;
+    const repeat = prev && prev.source === e.source && askText(prev) === askText(e) && e.time - prev.time <= windowMs;
+    if (repeat)
+      continue;
+    prev = e;
     const result = entries.find((c) => c.kind === "chg" && c.source === e.source && !used.has(c) && c.time >= e.time && c.time - e.time <= windowMs);
     if (result)
       used.add(result);

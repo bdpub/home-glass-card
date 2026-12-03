@@ -332,6 +332,11 @@ describe("append-only purifier log (layout: history)", () => {
     expect(pairEntries(e, (T0 + 300) * 1000)[0]).toMatchObject({ status: "not-applied" });
     expect(summary(pairEntries(e, (T0 + 300) * 1000), (T0 + 300) * 1000)).toBe("Turbo not applied. PM2.5 alert. 3 min ago");
   });
+  test("a command repeated while the first was still settling is shown once, applied", () => {
+    const items = pairEntries(parseEntries([cmd("Medium", "x", 0), cmd("Medium", "x", 64), chg("Auto · Sleep speed", "Manual · Medium speed", "", 65)]), now);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "cmd", status: "applied" });
+  });
   test("a change long after a command is not its result; newest first", () => {
     const items = pairEntries(parseEntries([cmd("Auto", "PM2.5 8 µg/m³ < 10", 0), chg("Auto · Low speed", "Auto · Medium speed", "Winix Auto (odor)", 900)]), now);
     expect(items.map((i) => i.kind)).toEqual(["chg", "cmd"]);

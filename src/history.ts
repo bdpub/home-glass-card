@@ -76,8 +76,14 @@ export function parseEntries(rows: RawState[], source?: string): Entry[] {
 export function pairEntries(entries: Entry[], now: number, windowMs = 120_000): Item[] {
   const used = new Set<Entry>();
   const items: Item[] = [];
+  let prev: Extract<Entry, { kind: "cmd" }> | undefined;
   for (const e of entries) {
     if (e.kind !== "cmd") continue;
+    // the same request again from the same source while the first was still settling (Winix's cloud can take a
+    // minute): one command, shown once
+    const repeat = prev && prev.source === e.source && askText(prev) === askText(e) && e.time - prev.time <= windowMs;
+    if (repeat) continue;
+    prev = e;
     // a command's result is the first change of the SAME log (device) observed within the window
     const result = entries.find((c) => c.kind === "chg" && c.source === e.source && !used.has(c) && c.time >= e.time && c.time - e.time <= windowMs) as
       | Extract<Entry, { kind: "chg" }>
