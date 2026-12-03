@@ -36,9 +36,21 @@ export interface CardConfig {
   weather?: string;
   sunset?: string; // script to run from the Sunset tile (shorthand for one `actions` entry)
   actions?: ActionConfig[]; // one-tap tiles that run a script
+  // Home Assistant's own health, shown only when something needs attention (dark cockpit), in its own panel
+  system?: SystemWatch[];
   // Activity button, drawn above Weather. show "problems": only while a problem is unresolved (dark cockpit), with
   // `problems_path` as its link (e.g. the log filtered to problems); "always" (default): the newest event.
   activity?: { name?: string; path?: string; problems_path?: string; logs: LogConfig[]; show?: "always" | "problems"; problem_hours?: number };
+}
+
+/** A number about Home Assistant itself (e.g. storage wear): a caution / warning line on Home only at or above. */
+export interface SystemWatch {
+  name: string; // "Storage wear"
+  entity: string; // sensor.home_assistant_host_disk_lifetime
+  caution: number;
+  warning: number;
+  unit?: string; // shown after the value, e.g. "% used"
+  note?: string; // what to do, shown with the limit
 }
 
 /** One append-only log. `room` names where it is (filter key and row text); `label` is used when there's no room. */
@@ -148,7 +160,12 @@ export function watched(config: CardConfig): string[] {
   const rooms = config.rooms.flatMap((r) =>
     [...PRIMARY, ...SECONDARY, "purifier" as const, "filter_life" as const].map((k) => r[k]).filter((e): e is string => !!e),
   );
-  return [...rooms, ...(config.lights?.entities ?? []), ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e): e is string => !!e)];
+  return [
+    ...rooms,
+    ...(config.lights?.entities ?? []),
+    ...(config.system ?? []).map((w) => w.entity),
+    ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e): e is string => !!e),
+  ];
 }
 
 /** Action tiles in display order; `sunset:` is kept as a shorthand for the first one. */
@@ -261,6 +278,7 @@ export interface RoomLine {
 }
 
 export interface HomeView {
+  system: Problem[]; // Home Assistant's own health (its own panel), worst first
   problems: Problem[]; // all of them, worst first
   shown: Problem[]; // the ones that fit
   more: number; // how many are behind "+N more"
@@ -354,8 +372,25 @@ const CONDITIONS: Record<string, string> = {
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 || word === "offline" ? "" : "s"}`;
 
 /** forecastToday: today's daily forecast entry, if the card has subscribed to it. */
+/** Home Assistant's own health: a line per watched number at or above its caution level (unknown values stay quiet). */
+export function systemProblems(config: CardConfig, states: States): Problem[] {
+  const out: Problem[] = [];
+  for (const w of config.system ?? []) {
+    const v = Number.parseFloat(states[w.entity]?.state ?? "");
+    if (!Number.isFinite(v) || v < w.caution) continue;
+    const severity: Severity = v >= w.warning ? "warning" : "caution";
+    const unit = w.unit ?? "";
+    out.push({
+      severity, where: "Home Assistant", what: w.name, value: String(Math.round(v)), unit,
+      limit: { text: `Caution from ${w.caution}${unit.startsWith("%") ? "" : " "}${unit}, warning from ${w.warning}${unit.startsWith("%") ? "" : " "}${unit}`, note: w.note },
+    });
+  }
+  return out.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "warning" ? -1 : 1));
+}
+
 export function homeView(config: CardConfig, states: States, forecastToday?: { temperature?: number; templow?: number }): HomeView {
   const all = problems(config, states);
+  const system = systemProblems(config, states);
   const cap = Math.max(1, config.max_problems ?? 5);
   // never hide just one line behind "+1 more": show it instead
   const shown = all.length <= cap + 1 ? all : all.slice(0, cap);
@@ -395,5 +430,5 @@ export function homeView(config: CardConfig, states: States, forecastToday?: { t
     };
   }
 
-  return { problems: all, shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
+  return { system, problems: all, shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
 }

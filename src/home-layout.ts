@@ -147,6 +147,30 @@ function statusPanel(v: HomeView, statusGo: string): string {
     .join("");
 }
 
+/** Home Assistant's own health, in its own panel (never under "Air"): only when something needs attention. */
+function systemPanel(v: HomeView): string {
+  return (["warning", "caution"] as Severity[])
+    .filter((sev) => v.system.some((p) => p.severity === sev))
+    .map((sev) => {
+      const rows = v.system.filter((p) => p.severity === sev);
+      const word = SECTION[sev].word;
+      const head = `<div class="ph" role="heading" aria-level="2" aria-label="${esc(`Home Assistant ${word.toLowerCase()}: ${plural(rows.length, word)}`)}">${icon(
+        sev === "warning" ? "mdi:alert" : "mdi:alert-circle-outline",
+        sev,
+      )}<span class="tx grow"><span class="tn eb"><span>Home Assistant</span></span><span class="ts"><span class="strong">${word}</span></span></span></div>`;
+      const body = rows
+        .map((p) => {
+          const label = `${word}: ${p.what} ${p.value}${p.unit}${p.limit.note ? `. ${p.limit.note}` : ""}`;
+          return `<div class="pr" role="text" aria-label="${esc(label)}"><span class="pw">${esc(p.what)}</span><span class="pk">${esc(p.limit.note ?? "")}</span><span class="pv">${esc(p.value)}${
+            p.unit ? `<small>${esc(p.unit)}</small>` : ""
+          }</span></div>`;
+        })
+        .join("");
+      return `<div class="panel full ${sev}">${head}<div class="pt">${body}</div></div>`;
+    })
+    .join("");
+}
+
 function problemRow(p: Problem, sameWhere: boolean): string {
   const label = spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`);
   return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(label)}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${chem(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></button>`;
@@ -221,5 +245,5 @@ export function renderHome(v: HomeView, config: CardConfig, activity = ""): stri
       "mdi:weather-partly-cloudy",
     )}<span class="tx"><span class="tn">Weather</span><span class="ts">${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}</span></span></span>${grid}</button>`;
   }
-  return `<div class="home">${statusPanel(v, statusGo)}${roomsBlock(v)}${tiles}</div>`;
+  return `<div class="home">${statusPanel(v, statusGo)}${systemPanel(v)}${roomsBlock(v)}${tiles}</div>`;
 }

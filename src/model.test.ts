@@ -421,3 +421,30 @@ describe("plan entries (a controller's shadow decisions)", () => {
     expect(summary(pairEntries(e.slice(0, 1), now), now)).toBe("Not sent: Turbo. PM2.5 105 µg/m³ ≥ 37.5. 8 min ago");
   });
 });
+
+describe("Home: Home Assistant's own health (system watch)", () => {
+  const cfg = validate({
+    layout: "home",
+    rooms: [{ name: "Living Room" }],
+    system: [{ name: "Storage wear", entity: "sensor.disk_lifetime", caution: 80, warning: 90, unit: "% used", note: "Keep backups current; plan a replacement" }],
+  });
+  const st = (v: string) => ({ "sensor.disk_lifetime": { state: v, attributes: {} } }) as any;
+  test("quiet below the caution level, and when the value is unknown (dark cockpit)", () => {
+    expect(homeView(cfg, st("0")).system).toEqual([]);
+    expect(homeView(cfg, st("79")).system).toEqual([]);
+    expect(homeView(cfg, st("unavailable")).system).toEqual([]);
+    expect(renderHome(homeView(cfg, st("0")), cfg)).not.toContain("Home Assistant");
+  });
+  test("caution at 80, warning at 90, in its own panel (not under Air), status in words", () => {
+    expect(homeView(cfg, st("80")).system[0]).toMatchObject({ severity: "caution", what: "Storage wear", value: "80", unit: "% used" });
+    expect(homeView(cfg, st("93")).system[0]).toMatchObject({ severity: "warning" });
+    const html = renderHome(homeView(cfg, st("85")), cfg);
+    expect(html).toContain("<span>Home Assistant</span>");
+    expect(html).toContain('<span class="strong">Caution</span>');
+    expect(html).toContain("Storage wear");
+    expect(html).not.toContain("<span>Air</span>");
+  });
+  test("watched, so the card redraws when it changes", () => {
+    expect(watched(cfg)).toContain("sensor.disk_lifetime");
+  });
+});

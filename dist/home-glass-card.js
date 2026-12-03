@@ -31,7 +31,12 @@ function validate(config) {
 }
 function watched(config) {
   const rooms = config.rooms.flatMap((r) => [...PRIMARY, ...SECONDARY, "purifier", "filter_life"].map((k) => r[k]).filter((e) => !!e));
-  return [...rooms, ...config.lights?.entities ?? [], ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e) => !!e)];
+  return [
+    ...rooms,
+    ...config.lights?.entities ?? [],
+    ...(config.system ?? []).map((w) => w.entity),
+    ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e) => !!e)
+  ];
 }
 function actionsOf(config) {
   const sunset = config.sunset ? [{ name: "Sunset", script: config.sunset, description: "30-min fade", icon: "mdi:weather-sunset-down" }] : [];
@@ -175,8 +180,28 @@ var CONDITIONS = {
   "windy-variant": "Windy"
 };
 var plural = (n, word) => `${n} ${word}${n === 1 || word === "offline" ? "" : "s"}`;
+function systemProblems(config, states) {
+  const out = [];
+  for (const w of config.system ?? []) {
+    const v = Number.parseFloat(states[w.entity]?.state ?? "");
+    if (!Number.isFinite(v) || v < w.caution)
+      continue;
+    const severity = v >= w.warning ? "warning" : "caution";
+    const unit = w.unit ?? "";
+    out.push({
+      severity,
+      where: "Home Assistant",
+      what: w.name,
+      value: String(Math.round(v)),
+      unit,
+      limit: { text: `Caution from ${w.caution}${unit.startsWith("%") ? "" : " "}${unit}, warning from ${w.warning}${unit.startsWith("%") ? "" : " "}${unit}`, note: w.note }
+    });
+  }
+  return out.sort((a, b) => a.severity === b.severity ? 0 : a.severity === "warning" ? -1 : 1);
+}
 function homeView(config, states, forecastToday) {
   const all = problems(config, states);
+  const system = systemProblems(config, states);
   const cap = Math.max(1, config.max_problems ?? 5);
   const shown = all.length <= cap + 1 ? all : all.slice(0, cap);
   const n = (s) => all.filter((p) => p.severity === s).length;
@@ -206,7 +231,7 @@ function homeView(config, states, forecastToday) {
       details: weatherDetails(w.attributes)
     };
   }
-  return { problems: all, shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
+  return { system, problems: all, shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
 }
 
 // src/util.ts
@@ -347,6 +372,18 @@ function statusPanel(v, statusGo) {
     return `<div class="panel full ${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>`;
   }).join("");
 }
+function systemPanel(v) {
+  return ["warning", "caution"].filter((sev) => v.system.some((p) => p.severity === sev)).map((sev) => {
+    const rows = v.system.filter((p) => p.severity === sev);
+    const word = SECTION[sev].word;
+    const head = `<div class="ph" role="heading" aria-level="2" aria-label="${esc(`Home Assistant ${word.toLowerCase()}: ${plural2(rows.length, word)}`)}">${icon(sev === "warning" ? "mdi:alert" : "mdi:alert-circle-outline", sev)}<span class="tx grow"><span class="tn eb"><span>Home Assistant</span></span><span class="ts"><span class="strong">${word}</span></span></span></div>`;
+    const body = rows.map((p) => {
+      const label = `${word}: ${p.what} ${p.value}${p.unit}${p.limit.note ? `. ${p.limit.note}` : ""}`;
+      return `<div class="pr" role="text" aria-label="${esc(label)}"><span class="pw">${esc(p.what)}</span><span class="pk">${esc(p.limit.note ?? "")}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></div>`;
+    }).join("");
+    return `<div class="panel full ${sev}">${head}<div class="pt">${body}</div></div>`;
+  }).join("");
+}
 function problemRow(p, sameWhere) {
   const label = spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`);
   return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(label)}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${chem(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></button>`;
@@ -394,7 +431,7 @@ function renderHome(v, config, activity = "") {
     const grid = w.details.length ? `<span class="wg">${w.details.map((d) => `<span class="wd"><span class="wl">${esc(d.label)}</span><span class="wv">${esc(d.value)}</span></span>`).join("")}</span>` : "";
     tiles += `<button class="tile wx full" data-go="more-info:${config.weather}" aria-label="${esc(label)}"><span class="wh">${icon("mdi:weather-partly-cloudy")}<span class="tx"><span class="tn">Weather</span><span class="ts">${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}</span></span></span>${grid}</button>`;
   }
-  return `<div class="home">${statusPanel(v, statusGo)}${roomsBlock(v)}${tiles}</div>`;
+  return `<div class="home">${statusPanel(v, statusGo)}${systemPanel(v)}${roomsBlock(v)}${tiles}</div>`;
 }
 
 // src/nav.ts
