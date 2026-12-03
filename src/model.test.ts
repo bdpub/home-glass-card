@@ -330,7 +330,7 @@ describe("append-only purifier log (layout: history)", () => {
     const e = parseEntries([cmd("Turbo", "PM2.5 alert", 100)]);
     expect(pairEntries(e, (T0 + 400) * 1000)[0]).toMatchObject({ status: "waiting" });
     expect(pairEntries(e, (T0 + 500) * 1000)[0]).toMatchObject({ status: "not-applied" });
-    expect(summary(pairEntries(e, (T0 + 500) * 1000), (T0 + 500) * 1000)).toBe("Turbo not applied. PM2.5 alert. 6 min ago");
+    expect(summary(pairEntries(e, (T0 + 500) * 1000), (T0 + 500) * 1000)).toBe("Not applied: Turbo. PM2.5 alert. 6 min ago");
   });
   test("a hand-back seen 5½ min later (one Winix poll) still counts as applied", () => {
     const e = parseEntries([cmd("Auto", "x", 0), chg("Manual · Medium speed", "Auto · Sleep speed", "", 337)]);
@@ -356,7 +356,7 @@ describe("append-only purifier log (layout: history)", () => {
     expect(list).toContain('<span class="what">Turbo</span>');
     expect(list).toContain("Purifiers follow PM2.5 · applied in 2 s");
     const failed = renderHistoryList(pairEntries(parseEntries([cmd("Turbo", "x", 0)]), now), now, "h");
-    expect(failed).toContain('<span class="lbl alert">⚠ Not applied</span>');
+    expect(failed).toContain('<span class="w"><span class="lead alert">Not applied:</span> <span class="what">Turbo</span>');
     // the Status tile: current state first, then why and when; a tap opens the log
     const st = renderHistoryButton(items, now, "Activity log", "path:/x", { text: "On · Manual · Turbo", on: true });
     expect(st).toContain('<span class="tn">Status</span>');
@@ -417,8 +417,7 @@ describe("plan entries (a controller's shadow decisions)", () => {
     const items = pairEntries(e, now);
     expect(items.map((i) => i.kind)).toEqual(["chg", "plan"]);
     const list = renderHistoryList(items, now, "Activity log");
-    expect(list).toContain('<span class="lbl plan">Plan</span><span class="what">Turbo</span>');
-    expect(list).toContain("Air control (shadow) · not sent");
-    expect(summary(pairEntries(e.slice(0, 1), now), now)).toBe("Plan, not sent: Turbo. PM2.5 105 µg/m³ ≥ 37.5. 8 min ago");
+    expect(list).toContain('<span class="w"><span class="lead plan">Not sent:</span> <span class="what">Turbo</span>');
+    expect(summary(pairEntries(e.slice(0, 1), now), now)).toBe("Not sent: Turbo. PM2.5 105 µg/m³ ≥ 37.5. 8 min ago");
   });
 });

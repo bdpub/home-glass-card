@@ -83,16 +83,16 @@ describe("activity log presentation", () => {
     ]);
     const rows = pairEntries(e, 1_800_000_000_000 + 10_000_000).map((i) => row(i)); // entries 1000 s apart: separate events
     expect(rows.map((r) => [r.what, r.cause.text, r.by]).reverse().slice(-2)).toEqual([
-      ["Medium", "Smell in a dark room · VOC 211", "Air control (shadow)"],
-      ["Auto", "Smell cleared · VOC 105", "Air control (shadow)"],
+      ["Medium", "Smell in a dark room · VOC 211", "Air control, shadow mode"],
+      ["Auto", "Smell cleared · VOC 105", "Air control, shadow mode"],
     ]);
     expect(rows.map((r) => [r.what, r.cause.text, r.by]).reverse().slice(0, -2)).toEqual([
       ["Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", "Purifier speed"],
       ["Auto", "PM2.5 8 µg/m³ < 10", "Purifier speed"],
       ["Turn on · Auto", "Was switched off; purifiers are kept on", "Purifier speed"],
-      ["Turbo", "PM2.5 105 µg/m³ ≥ WHO interim target 37.5", "Air control (shadow)"],
-      ["Notify: Very high (critical, everyone)", "PM2.5 1-hour mean 123 µg/m³", "Air control (shadow)"],
-      ["Medium", "Night: bedrooms stay quiet", "Air control (shadow)"],
+      ["Turbo", "PM2.5 105 µg/m³ ≥ WHO interim target 37.5", "Air control, shadow mode"],
+      ["Notify: Very high (critical, everyone)", "PM2.5 1-hour mean 123 µg/m³", "Air control, shadow mode"],
+      ["Medium", "Night: bedrooms stay quiet", "Air control, shadow mode"],
       ["Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", "Purifiers follow PM2.5"],
     ]);
   });
@@ -174,5 +174,33 @@ describe("events: one row per event, every record behind it in the details", () 
     expect(fulfils(c("On (Auto)"), "Auto · Low speed")).toBe(true);
     expect(fulfils(c("plasmawave_off"), "Auto · Low speed")).toBe(true);
     expect(fulfils(c("plasmawave_off"), "Auto + PlasmaWave · Low speed")).toBe(false);
+  });
+});
+
+describe("design rule: status first, in words (CLAUDE.md)", () => {
+  // anything that did not happen (yet) says so at the start of the row's main line, at full size; never a small
+  // tag, a bracket, a colour or a secondary line alone. Same for the sheet title, the spoken label and the summary.
+  const T = 1_800_000_000;
+  const at = (o: object, t: number) => ({ s: JSON.stringify(o), lc: T + t });
+  const cases: [string, object, string][] = [
+    ["plan (not carried out)", { t: "plan", req: "medium", why: "voc_burst", voc: 212, base: 113, by: "air_control", mode: "shadow" }, "Not sent"],
+    ["command not applied", { t: "cmd", req: "turbo", pm: 28, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }, "Not applied"],
+  ];
+  for (const [name, entry, words] of cases) {
+    test(name, () => {
+      const [i] = pairEntries(parseEntries([at(entry, 0)], "x"), (T + 3600) * 1000);
+      const html = renderRow(i!, { room: "Room", device: "Purifier", type: "purifier" });
+      const main = html.slice(html.indexOf('<span class="w">'), html.indexOf("</span></span>", html.indexOf('<span class="w">')));
+      expect(main.startsWith(`<span class="w"><span class="lead`)).toBe(true);
+      expect(main).toContain(`>${words}:</span>`);
+      expect(html).not.toMatch(/\((shadow|plan)\)/i);
+      expect(html).toContain(`aria-label="Purifier · Room. ${words}. `);
+      expect(renderEventSheet(i!, { room: "Room", device: "Purifier", type: "purifier" }, (T + 3600) * 1000)).toContain(`<h2 id="sh-t" tabindex="-1">${words}: `);
+      expect(summary([i!], (T + 3600) * 1000)).toMatch(new RegExp(`^${words}: `));
+    });
+  }
+  test("waiting", () => {
+    const [i] = pairEntries(parseEntries([at({ t: "cmd", req: "medium", why: "voc_burst", voc: 200, base: 100, by: "pm25_auto" }, 0)], "x"), (T + 60) * 1000);
+    expect(renderRow(i!, { room: "Room", device: "Purifier", type: "purifier" })).toContain('<span class="w"><span class="lead waiting">Waiting:</span>');
   });
 });

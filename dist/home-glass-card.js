@@ -713,13 +713,13 @@ function reasonText(e) {
   return cap(e.why);
 }
 function byText(e) {
-  const mode = e.d?.mode === "shadow" ? " (shadow)" : "";
+  const mode = e.d?.mode === "shadow" ? ", shadow mode" : "";
   return (BY[e.by] ?? e.by) + mode;
 }
 function describe(i) {
   if (i.kind === "plan") {
     const p = i.entry;
-    return { tone: "plan", flag: "Plan", what: askText(p), cause: { kind: "plan", label: "Plan", text: reasonText(p) }, by: byText(p), note: "not sent", time: p.time, source: p.source };
+    return { tone: "plan", flag: "Not sent", what: askText(p), cause: { kind: "plan", label: "Plan", text: reasonText(p) }, by: byText(p), note: "", time: p.time, source: p.source };
   }
   if (i.kind === "chg") {
     const c = i.entry;
@@ -733,7 +733,7 @@ function describe(i) {
     const s = Math.round((i.result.time - c.time) / 1000);
     return { tone: "normal", flag: "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", time: i.result.time, source: c.source };
   }
-  return i.status === "waiting" ? { tone: "waiting", flag: "Waiting…", what, cause, by, note: "", time: c.time, source: c.source } : { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
+  return i.status === "waiting" ? { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source } : { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
 }
 var isProblem = (i, r = describe(i)) => r.tone === "alert" || i.kind === "chg" && i.entry.to === "Offline";
 function openProblem(items, now, hours = 24) {
@@ -760,7 +760,7 @@ function summary(items, now, metaOf = noMeta) {
     return "No changes recorded yet";
   const r = describe(i);
   const what = r.what.replace(/ → /g, " to ");
-  const head = r.tone === "plan" ? `Plan, not sent: ${what}` : r.tone === "alert" ? `${what} not applied` : r.tone === "waiting" ? `${what} requested, waiting` : what;
+  const head = r.flag ? `${r.flag}: ${what}` : what;
   return [placeOf(metaOf(i)), head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ");
 }
 var historyCss = `
@@ -788,10 +788,8 @@ var historyCss = `
   .what { font-weight: 500; }
   .rm { color: var(--primary-text-color); font-weight: 500; }
   .plan .what { font-weight: 400; color: var(--secondary-text-color); }
-  .lbl { display: inline-block; font-size: 12px; line-height: 16px; font-weight: 600; padding: 1px 6px; border-radius: 6px; margin-right: 6px; vertical-align: 1px;
-         border: 1px solid var(--divider-color); color: var(--secondary-text-color); white-space: nowrap; }
-  .lbl.plan { border-style: dashed; }
-  .lbl.alert { border-color: var(--error-color); color: var(--error-color); }
+  .lead { font-weight: 700; color: var(--primary-text-color); }
+  .lead.alert { color: var(--error-color); }
   /* the timeline: day bands, then one row per event on a rail of device icons */
   .hl { background: var(--ha-card-background, var(--card-background-color)); border-radius: 12px; padding: 0 0 4px; color: var(--primary-text-color); overflow: hidden; }
   .hl h3 { font-size: 14px; line-height: 20px; font-weight: 700; margin: 0; padding: 10px 16px; color: var(--secondary-text-color);
@@ -820,7 +818,7 @@ var historyCss = `
   .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
   .empty { padding: 16px; margin: 0; color: var(--secondary-text-color); }
 `;
-var flagHtml = (r) => r.flag ? `<span class="lbl ${r.tone}">${r.tone === "alert" ? "⚠ " : ""}${esc(r.flag)}</span>` : "";
+var flagHtml = (r) => r.flag ? `<span class="lead ${r.tone}">${esc(r.flag)}:</span> ` : "";
 function markerIcon(r, m) {
   if (r.tone === "alert")
     return "mdi:alert-outline";
@@ -847,7 +845,7 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
   if (!i || !r)
     body = `<span class="r1"><span class="tn">${esc(name)}</span></span><span class="one">No changes recorded yet</span>`;
   else {
-    const why = r.tone === "plan" ? [r.cause.text, "not sent"].filter(Boolean).join(" · ") : r.cause.text || r.by;
+    const why = r.cause.text || r.by;
     const where = placeOf(metaOf(i));
     const sub = [where ? `<span class="rm">${esc(where)}</span>` : "", why ? esc(why) : ""].filter(Boolean).join(" · ");
     body = `<span class="r1"><span class="tn">${esc(name)}</span><span class="tm">${esc(relative(r.time, now))}</span></span><span class="one">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${sub ? `<span class="sub">${sub}</span>` : ""}`;
@@ -895,7 +893,7 @@ function eventRecords(i, windowMs = 360000) {
     return [{ t: c.time, kind: "Changed", text: c.from ? `${c.from} → ${c.to}` : c.to, note: causeOf(c).text || undefined }];
   }
   if (i.kind === "plan")
-    return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: "not sent (shadow)" }];
+    return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: "Not sent: nothing was changed" }];
   const out = [
     ...i.plans.map((p) => ({ t: p.time, kind: "Decided", text: `${byText({ ...p, d: { ...p.d, mode: undefined } })}: ${ask(p)}` })),
     { t: i.entry.time, kind: "Command sent", text: `${byText(i.entry)}: ${ask(i.entry)}` },
@@ -926,7 +924,7 @@ var eventSheetCss = `
 `;
 function renderEventSheet(i, m, now) {
   const r = describe(i);
-  const title = [r.flag, r.what, r.note].filter(Boolean).join(" · ");
+  const title = [r.flag ? `${r.flag}: ${r.what}` : r.what, r.note].filter(Boolean).join(" · ");
   const sub = [placeOf(m), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
   const recs = eventRecords(i).map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""}</li>`).join("");
   return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(sub)}</p><ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
