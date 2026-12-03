@@ -183,7 +183,7 @@ describe("design rule: status first, in words (CLAUDE.md)", () => {
   const T = 1_800_000_000;
   const at = (o: object, t: number) => ({ s: JSON.stringify(o), lc: T + t });
   const cases: [string, object, string][] = [
-    ["plan (not carried out)", { t: "plan", req: "medium", why: "voc_burst", voc: 212, base: 113, by: "air_control", mode: "shadow" }, "Not sent"],
+    ["plan without a shadow label (not carried out)", { t: "plan", req: "medium", why: "voc_burst", voc: 212, base: 113, by: "air_control" }, "Not sent"],
     ["command not applied", { t: "cmd", req: "turbo", pm: 28, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }, "Not applied"],
   ];
   for (const [name, entry, words] of cases) {
@@ -202,5 +202,20 @@ describe("design rule: status first, in words (CLAUDE.md)", () => {
   test("waiting", () => {
     const [i] = pairEntries(parseEntries([at({ t: "cmd", req: "medium", why: "voc_burst", voc: 200, base: 100, by: "pm25_auto" }, 0)], "x"), (T + 60) * 1000);
     expect(renderRow(i!, { room: "Room", device: "Purifier", type: "purifier" })).toContain('<span class="w"><span class="lead waiting">Waiting:</span>');
+  });
+});
+
+describe("squint test: a shadow plan is a quiet annotation", () => {
+  const T = 1_800_000_000;
+  const [i] = pairEntries(parseEntries([{ s: JSON.stringify({ t: "plan", req: "turbo", pm: 41, op: "ge", lim: 37.5, ref: "WHO-IT3", by: "air_control", mode: "shadow" }), lc: T }], "x"), (T + 60) * 1000);
+  const html = renderRow(i!, { room: "Bedroom", device: "Purifier", type: "purifier" });
+  test("an annotation row, labelled Shadow mode, no device icon", () => {
+    expect(html).toContain('class="ev plan note"');
+    expect(html).toContain('<span class="pill">Shadow mode</span>');
+    expect(html).not.toContain("<ha-icon icon=");
+  });
+  test("the label carries it on screen; VoiceOver still hears Not sent", () => {
+    expect(html).not.toContain(">Not sent:</span>");
+    expect(html).toContain('aria-label="Purifier · Bedroom. Not sent. Turbo. Shadow mode.');
   });
 });

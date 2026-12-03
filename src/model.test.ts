@@ -417,7 +417,7 @@ describe("plan entries (a controller's shadow decisions)", () => {
     const items = pairEntries(e, now);
     expect(items.map((i) => i.kind)).toEqual(["chg", "plan"]);
     const list = renderHistoryList(items, now, "Activity log");
-    expect(list).toContain('<span class="w"><span class="lead plan">Not sent:</span> <span class="what">Turbo</span>');
+    expect(list).toContain('<span class="w"><span class="what">Turbo</span> <span class="pill">Shadow mode</span></span>'); // an annotation
     expect(summary(pairEntries(e.slice(0, 1), now), now)).toBe("Not sent: Turbo. PM2.5 105 µg/m³ ≥ 37.5. 8 min ago");
   });
 });

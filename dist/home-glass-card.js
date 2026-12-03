@@ -719,7 +719,8 @@ function byText(e) {
 function describe(i) {
   if (i.kind === "plan") {
     const p = i.entry;
-    return { tone: "plan", flag: "Not sent", what: askText(p), cause: { kind: "plan", label: "Plan", text: reasonText(p) }, by: byText(p), note: "", time: p.time, source: p.source };
+    const shadow = p.d?.mode === "shadow" || /shadow/i.test(p.by);
+    return { tone: "plan", flag: "Not sent", what: askText(p), cause: { kind: "plan", label: "Plan", text: reasonText(p) }, by: byText(p), note: "", time: p.time, source: p.source, ...shadow ? { tag: "Shadow mode" } : {} };
   }
   if (i.kind === "chg") {
     const c = i.entry;
@@ -790,6 +791,16 @@ var historyCss = `
   .plan .what { font-weight: 400; color: var(--secondary-text-color); }
   .lead { font-weight: 700; color: var(--primary-text-color); }
   .lead.alert { color: var(--error-color); }
+  /* squint test: what didn't happen is a quiet annotation (still said in words); what happened stands out */
+  .ev.note .evb { padding-top: 4px; padding-bottom: 4px; min-height: 44px; }
+  .ev.note .mk { grid-row: 1 / span 2; width: 14px; height: 14px; margin: 4px 9px 0; border: 1.5px dashed var(--secondary-text-color);
+                 background: var(--ha-card-background, var(--card-background-color)); opacity: .8; }
+  .ev.note .w, .ev.note .what, .ev.note .lead, .ev.note .tm { font-size: 14px; line-height: 20px; font-weight: 400; color: var(--secondary-text-color); }
+  .ev.note .top { align-items: center; }
+  .ev.note .c { font-size: 13px; line-height: 18px; color: var(--secondary-text-color); }
+  .ev.note .chev { --mdc-icon-size: 18px; opacity: .7; }
+  .pill { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--divider-color);
+          font-size: 12px; line-height: 16px; font-weight: 500; color: var(--secondary-text-color); vertical-align: 1px; white-space: nowrap; }
   /* the timeline: day bands, then one row per event on a rail of device icons */
   .hl { background: var(--ha-card-background, var(--card-background-color)); border-radius: 12px; padding: 0 0 4px; color: var(--primary-text-color); overflow: hidden; }
   .hl h3 { font-size: 14px; line-height: 20px; font-weight: 700; margin: 0; padding: 10px 16px; color: var(--secondary-text-color);
@@ -857,7 +868,13 @@ function renderRow(i, m, withRoom = true) {
   const r = describe(i);
   const place = placeOf(m, withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
-  const spoken = [place, r.flag, r.what.replace(/ → /g, " to "), r.cause.text, b, clock(r.time)].filter(Boolean).join(". ");
+  const spoken = [place, r.flag, r.what.replace(/ → /g, " to "), r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ");
+  if (r.tone === "plan") {
+    const tag = r.tag ? ` <span class="pill">${esc(r.tag)}</span>` : "";
+    const sub = [place, r.cause.text].filter(Boolean).join(" · ");
+    const lead = r.tag ? "" : flagHtml(r);
+    return `<li class="ev plan note"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w">${lead}<span class="what">${esc(r.what)}</span>${tag}</span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${esc(sub)}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
+  }
   const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(clock(r.time))}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${b ? `<span class="b">${esc(b)}</span>` : ""}`;
   const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
   return `<li class="ev ${r.tone}">${row}</li>`;
