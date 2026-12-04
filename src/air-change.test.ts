@@ -45,7 +45,7 @@ describe("wording: Home's sentence and the line under a reading", () => {
 });
 
 describe("the change sensor (data contract)", () => {
-  test("none, unavailable and junk show nothing; only rises; main reading first; times in s, ms or ISO", () => {
+  test("none, unavailable and junk show nothing; main reading first; times in s, ms or ISO", () => {
     expect(parseChanges(undefined)).toEqual([]);
     expect(parseChanges(st("none", undefined, { changes: [] }))).toEqual([]);
     expect(parseChanges(st("unavailable"))).toEqual([]);
@@ -222,10 +222,72 @@ describe("Activity: the return to normal (dir down, ISA-18.2 style)", () => {
     ]);
     expect(renderEventSheet(d, meta, (end + 60) * 1000)).not.toMatch(/<(input|select)|data-go="(run|more-info)/);
   });
-  test("Home shows nothing for a return to normal", () => {
+  test("Home never reads the log: a recovery reaches Home only through the change sensor", () => {
+    // a sensor entry without its end time (`since`) is not one of Air control's recoveries
     const s = steady({ "sensor.bedroom_air_change": sensor("none", { reading: "voc", dir: "down", from: 485, from_at: start, now: 160 }) });
     const v = homeView(cfg, s);
     expect([v.problems.length, v.within.length]).toEqual([0, 0]);
     expect(renderHome(v, cfg)).not.toContain('class="panel');
+  });
+});
+
+describe("Home closes the loop: a recovery for 10 min after a rise is over", () => {
+  const ended = S(11, 46);
+  // Air control's recovery entry: from = peak, now = value at the end, since = when it ended (ISO), state stays none
+  const rec = (reading: string, peak: number, now: number, unit?: string) => ({
+    reading, dir: "down", from: peak, now, since: new Date(ended * 1000).toISOString(), rose_from: 130, rose_at: new Date(at1054 * 1000).toISOString(), ...(unit ? { unit } : {}),
+  });
+  const alone = steady({ "v.bedroom": st("120"), "sensor.bedroom_air_change": sensor("none", rec("voc", 485, 120)) });
+  test("the line: back down from its peak since the clock time, in the reading's unit", () => {
+    const [c] = parseChanges(sensor("none", rec("pm25", 31, 9, "µg/m³")));
+    expect(c).toMatchObject({ dir: "down", from: 31, now: 9, since: ended * 1000 });
+    expect(changeLine(c!)).toBe(`back down from 31 µg/m³ since ${t(ended)}`);
+    expect(changeLine(parseChanges(sensor("none", rec("voc", 485, 160)))[0]!)).toBe(`back down from 485 since ${t(ended)}`);
+    expect(parseChanges(sensor("none", { ...rec("voc", 485, 160), now: undefined }))).toEqual([]); // no end value: not shown
+  });
+  test("alone: the quiet panel says it in words; VoiceOver hears it once", () => {
+    const v = homeView(cfg, alone);
+    expect(v.problems).toEqual([]);
+    const html = renderHome(v, cfg);
+    expect(html).toContain('class="panel full ok"');
+    expect(html).toContain('<span class="strong">Within limits:</span> VOC back down in Bedroom');
+    expect(html).toContain(`<span class="pc">back down from 485 since ${t(ended)}</span>`);
+    expect(rowLabel(v.within[0]!)).toBe(`Within limits: Bedroom, VOC 120, back down from 485 since ${t(ended)}`);
+    expect(html).not.toContain("rose sharply");
+  });
+  test("several and mixed recoveries: worded like the rise sentence", () => {
+    const d = (where: string, reading: string) => ({ where, change: parseChanges(sensor("none", rec(reading, 300, 100)))[0]! });
+    expect(changeSentence([d("Bedroom", "voc"), d("Living Room", "voc")])).toBe("VOC back down in 2 rooms");
+    expect(changeSentence([d("Office", "pm25"), d("Bedroom", "voc"), d("Living Room", "voc")])).toBe("PM2.5 back down in Office, VOC in 2 rooms");
+  });
+  test("a recovery never reads as a rise", () => {
+    const d = { where: "Bedroom", change: parseChanges(sensor("none", rec("voc", 485, 120)))[0]! };
+    expect(changeSentence([d])).not.toContain("rose");
+    expect(changeLine(d.change)).not.toContain("up from");
+  });
+  test("a rise and a recovery: the head leads with the rise; the recovery row sorts after it", () => {
+    const both = steady({
+      "p.office": st("18", "µg/m³"), "sensor.office_air_change": sensor("pm25", change("pm25", 2, S(11, 40), 18, [], "µg/m³")),
+      "v.bedroom": st("160"), "sensor.bedroom_air_change": sensor("none", rec("voc", 485, 160)),
+    });
+    const v = homeView(cfg, both);
+    expect(v.problems.map((p) => `${p.where} ${p.what} ${p.change?.dir ?? "-"}`)).toEqual(["Office PM2.5 up", "Bedroom VOC down"]);
+    const html = renderHome(v, cfg);
+    expect(html).toContain('<span class="strong">Caution:</span> PM2.5 rose sharply in Office</span>');
+    expect(html).not.toContain("back down in");
+    expect(html.indexOf("up from 2")).toBeLessThan(html.indexOf("back down from 485"));
+  });
+  test("a room still past its limit stays in the Caution panel, with the recovery line instead of up from", () => {
+    const still = steady({ "v.bedroom": st("160"), "sensor.bedroom_air_change": sensor("none", rec("voc", 485, 160)) });
+    const v = homeView(cfg, still);
+    expect(v.within).toEqual([]);
+    expect(v.problems.map(rowLabel)).toEqual([`Caution: Bedroom, VOC 160, back down from 485 since ${t(ended)}`]);
+    const html = renderHome(v, cfg);
+    expect(html).toContain('<span class="strong">Caution:</span> VOC back down in Bedroom');
+    expect(html).not.toContain("up from");
+  });
+  test("a rise and a recovery of the same reading in one room: the rise wins (one row)", () => {
+    const s2 = steady({ "v.bedroom": st("90"), "sensor.bedroom_air_change": sensor("voc", rec("voc", 485, 120), change("voc", 80, S(11, 50), 90)) });
+    expect(homeView(cfg, s2).within.map((p) => p.change!.dir)).toEqual(["up"]);
   });
 });

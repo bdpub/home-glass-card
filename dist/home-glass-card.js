@@ -23,17 +23,19 @@ function toMs(x) {
   return;
 }
 function parseChanges(s) {
-  if (!s || !s.state || ["none", "unknown", "unavailable"].includes(s.state))
+  if (!s || ["unknown", "unavailable"].includes(s.state))
     return [];
   const list = Array.isArray(s.attributes.changes) ? s.attributes.changes : [];
   const out = [];
+  const num = (x) => typeof x === "number" && Number.isFinite(x);
   for (const c of list) {
-    if (!c || typeof c.reading !== "string" || c.dir !== "up")
+    if (!c || typeof c.reading !== "string" || c.dir !== "up" && c.dir !== "down")
       continue;
-    const since = toMs(c.from_at);
-    if (typeof c.from !== "number" || !Number.isFinite(c.from) || since === undefined)
+    const since = toMs(c.dir === "up" ? c.from_at : c.since);
+    if (!num(c.from) || since === undefined || c.dir === "down" && !num(c.now))
       continue;
     out.push({
+      dir: c.dir,
       reading: c.reading,
       label: readingLabel(c.reading),
       unit: readingUnit(c.reading, c.unit),
@@ -43,16 +45,21 @@ function parseChanges(s) {
       also: Array.isArray(c.also_in) ? c.also_in.filter((x) => typeof x === "string") : []
     });
   }
-  return out.sort((a, b) => rank(a.reading) - rank(b.reading));
+  return out.sort((a, b) => Number(a.dir === "down") - Number(b.dir === "down") || rank(a.reading) - rank(b.reading));
 }
 var whole = (n) => String(Math.round(n));
 var withUnit = (n, unit) => `${whole(n)}${unit ? " " + unit : ""}`;
 var rose = (label) => `${label} rose sharply`;
-var changeLine = (c) => `up from ${withUnit(c.from, c.unit)} since ${clock(c.since)}`;
+var backDown = (label) => `${label} back down`;
+var changeLine = (c) => c.dir === "down" ? `back down from ${withUnit(c.from, c.unit)} since ${clock(c.since)}` : `up from ${withUnit(c.from, c.unit)} since ${clock(c.since)}`;
+var changeSpoken = (c) => changeLine(c);
 var andList = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
 function changeSentence(rows) {
+  const ups = rows.filter((r) => r.change.dir === "up");
+  const these = ups.length ? ups : rows.filter((r) => r.change.dir === "down");
+  const verb = ups.length ? rose : backDown;
   const byReading = new Map;
-  for (const { where, change } of [...rows].sort((a, b) => rank(a.change.reading) - rank(b.change.reading))) {
+  for (const { where, change } of [...these].sort((a, b) => rank(a.change.reading) - rank(b.change.reading))) {
     const g = byReading.get(change.reading) ?? { label: change.label, rooms: [] };
     if (!g.rooms.includes(where))
       g.rooms.push(where);
@@ -64,14 +71,13 @@ function changeSentence(rows) {
   const where = (rooms) => rooms.length === 1 ? rooms[0] : `${rooms.length} rooms`;
   const same = groups.every((g) => g.rooms.join("|") === groups[0].rooms.join("|"));
   if (same)
-    return `${rose(andList(groups.map((g) => g.label)))} in ${where(groups[0].rooms)}`;
-  return groups.map((g, i) => i === 0 ? `${rose(g.label)} in ${where(g.rooms)}` : `${g.label} in ${where(g.rooms)}`).join(", ");
+    return `${verb(andList(groups.map((g) => g.label)))} in ${where(groups[0].rooms)}`;
+  return groups.map((g, i) => i === 0 ? `${verb(g.label)} in ${where(g.rooms)}` : `${g.label} in ${where(g.rooms)}`).join(", ");
 }
 function obsLine(from, to, unit, since, also) {
   const span = `${whole(from)} → ${withUnit(to, unit)}`;
   return [since !== undefined ? `${span} since ${clock(since)}` : span, also.length ? `also in ${andList(also)}` : ""].filter(Boolean).join(", ");
 }
-var backDown = (label) => `${label} back down`;
 function lasted(ms) {
   const m = Math.max(1, Math.round(ms / 60000));
   if (m < 60)
@@ -251,12 +257,17 @@ function problems(config, states) {
 }
 function sortRows(config, rows) {
   const order = (p) => config.rooms.findIndex((r) => r.name === p.where);
-  return rows.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || Number(!a.change) - Number(!b.change) || order(a) - order(b));
+  const moved = (p) => !p.change ? 2 : p.change.dir === "down" ? 1 : 0;
+  return rows.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || moved(a) - moved(b) || order(a) - order(b));
 }
 function withinRows(config, states) {
   const out = [];
   for (const r of config.rooms) {
+    const seen = new Set;
     for (const c of parseChanges(r.change ? states[r.change] : undefined)) {
+      if (seen.has(c.reading))
+        continue;
+      seen.add(c.reading);
       const key = c.reading;
       const entity = METRICS[key] ? r[key] : undefined;
       const x = entity ? read(states, key, entity) : undefined;
@@ -510,7 +521,7 @@ function systemPanel(v) {
   }).join("");
 }
 function rowLabel(p) {
-  const line = p.change ? `, ${changeLine(p.change)}` : "";
+  const line = p.change ? `, ${changeSpoken(p.change)}` : "";
   return spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}${line}`);
 }
 function problemRow(p, sameWhere) {

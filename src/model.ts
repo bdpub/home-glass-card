@@ -229,7 +229,8 @@ export interface Problem {
   path?: string;
   /** The limit that was crossed and who sets it, shown on request (ⓘ). */
   limit: Limit;
-  /** This reading rose sharply (Air control): the row sorts first and says "up from 130 since 10:54". */
+  /** This reading rose sharply, or recently came back down (Air control): the row sorts first and says
+   *  "up from 130 since 10:54" / "back down from 485 since 11:46". */
   change?: AirChange;
 }
 
@@ -369,21 +370,26 @@ export function problems(config: CardConfig, states: States): Problem[] {
   return sortRows(config, out);
 }
 
-/** Worst first; within a level, readings that rose sharply first; then room order (the sort keeps a room's order). */
+/** Worst first; within a level, rises first, then recoveries, then steady rows; then room order (stable). */
 function sortRows(config: CardConfig, rows: Problem[]): Problem[] {
   const order = (p: Problem) => config.rooms.findIndex((r) => r.name === p.where);
-  return rows.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || Number(!a.change) - Number(!b.change) || order(a) - order(b));
+  const moved = (p: Problem) => (!p.change ? 2 : p.change.dir === "down" ? 1 : 0);
+  return rows.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || moved(a) - moved(b) || order(a) - order(b));
 }
 
 /**
- * Readings that rose sharply but are within their limits (e.g. PM2.5 0 → 12): their own rows, level "ok". The level
+ * Readings that rose sharply, or came back down, and are within their limits (e.g. PM2.5 0 → 12; VOC back down to
+ * 120): their own rows, level "ok". One row per reading: a rise wins over a recovery of the same reading. The level
  * stays honest (no Caution for a reading under its limit); the change is what's worth seeing. A reading Home doesn't
  * otherwise show (NOx) takes its value from the change itself.
  */
 export function withinRows(config: CardConfig, states: States): Problem[] {
   const out: Problem[] = [];
   for (const r of config.rooms) {
+    const seen = new Set<string>();
     for (const c of parseChanges(r.change ? states[r.change] : undefined)) {
+      if (seen.has(c.reading)) continue; // rises come first
+      seen.add(c.reading);
       const key = c.reading as Key;
       const entity = METRICS[key] ? r[key] : undefined;
       const x = entity ? read(states, key, entity) : undefined;

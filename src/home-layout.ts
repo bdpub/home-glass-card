@@ -8,7 +8,7 @@
 import { type CardConfig, type HomeView, type Problem, type Reading, type Severity, actionsOf } from "./model";
 import { esc } from "./util";
 import { sheetCss } from "./sheet";
-import { changeLine, changeSentence } from "./air-change";
+import { changeLine, changeSentence, changeSpoken } from "./air-change";
 
 export const homeCss = `
   .home { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
@@ -130,6 +130,8 @@ const plural = (n: number, w: string) => `${n} ${w.toLowerCase()}${n === 1 || w 
 // ("Caution: VOC rose sharply in 2 rooms"), those rows come first with "up from 130 since 10:54" under the reading.
 // A rise still within the limits gets a quiet, unlit panel of its own ("Within limits: PM2.5 rose sharply in …"):
 // no colour, no new level; its head is not a button (no limit was crossed, so there is no sheet to show).
+// Closing the loop: for 10 min after a rise is over (Air control keeps the entry that long), its row says "back down
+// to 160 since 11:46" and sorts after rises; the head names recoveries only when nothing rose.
 function statusPanel(v: HomeView, statusGo: string): string {
   const shown = new Set(v.shown);
   const sections: Section[] = (["warning", "caution", "offline"] as Severity[]).filter((sev) => v.problems.some((p) => p.severity === sev));
@@ -189,9 +191,10 @@ function systemPanel(v: HomeView): string {
     .join("");
 }
 
-/** VoiceOver: "Caution: Bedroom, VOC 478, up from 130 since 10:54 AM" (level first, then the row as read). */
+/** VoiceOver: "Caution: Bedroom, VOC 478, up from 130 since 10:54 AM", "Within limits: Bedroom, VOC 120, back down
+ *  from 485 since 11:46 AM" (level first, then the row as read). */
 export function rowLabel(p: Problem): string {
-  const line = p.change ? `, ${changeLine(p.change)}` : "";
+  const line = p.change ? `, ${changeSpoken(p.change)}` : "";
   return spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}${line}`);
 }
 
