@@ -269,7 +269,7 @@ import { HIDE_TABS_CSS, activeTab, renderNav } from "./nav";
 
 describe("bottom tab bar (layout: nav)", () => {
   const tabs = [
-    { name: "Home", icon: "mdi:home-outline", active_icon: "mdi:home", path: "/my-home/home", match: ["/my-home/living-room", "/my-home/bedroom", "/my-home/andrews-room"] },
+    { name: "Home", icon: "mdi:home-outline", active_icon: "mdi:home", path: "/my-home/home", match: ["/my-home/living-room", "/my-home/bedroom", "/my-home/office"] },
     { name: "Lights", icon: "mdi:lightbulb-group-outline", active_icon: "mdi:lightbulb-group", path: "/my-home/lights" },
     { name: "Air", icon: "mdi:air-filter", path: "/air-quality" },
   ];

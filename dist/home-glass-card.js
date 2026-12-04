@@ -1,3 +1,89 @@
+// src/util.ts
+var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+var clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+// src/air-change.ts
+var READINGS = {
+  pm25: { label: "PM2.5", unit: "µg/m³" },
+  co2: { label: "CO₂", unit: "ppm" },
+  nox: { label: "NOx", unit: "" },
+  voc: { label: "VOC", unit: "" }
+};
+var ORDER = Object.keys(READINGS);
+var rank = (k) => ORDER.includes(k) ? ORDER.indexOf(k) : ORDER.length;
+var readingLabel = (key) => READINGS[key]?.label ?? key.toUpperCase();
+var readingUnit = (key, given) => typeof given === "string" && given.trim() && given !== "None" ? given.trim() : READINGS[key]?.unit ?? "";
+function toMs(x) {
+  if (typeof x === "number" && Number.isFinite(x))
+    return x < 100000000000 ? x * 1000 : x;
+  if (typeof x === "string" && x) {
+    const t = Date.parse(x);
+    return Number.isFinite(t) ? t : undefined;
+  }
+  return;
+}
+function parseChanges(s) {
+  if (!s || !s.state || ["none", "unknown", "unavailable"].includes(s.state))
+    return [];
+  const list = Array.isArray(s.attributes.changes) ? s.attributes.changes : [];
+  const out = [];
+  for (const c of list) {
+    if (!c || typeof c.reading !== "string" || c.dir !== "up")
+      continue;
+    const since = toMs(c.from_at);
+    if (typeof c.from !== "number" || !Number.isFinite(c.from) || since === undefined)
+      continue;
+    out.push({
+      reading: c.reading,
+      label: readingLabel(c.reading),
+      unit: readingUnit(c.reading, c.unit),
+      from: c.from,
+      since,
+      now: typeof c.now === "number" && Number.isFinite(c.now) ? c.now : undefined,
+      also: Array.isArray(c.also_in) ? c.also_in.filter((x) => typeof x === "string") : []
+    });
+  }
+  return out.sort((a, b) => rank(a.reading) - rank(b.reading));
+}
+var whole = (n) => String(Math.round(n));
+var withUnit = (n, unit) => `${whole(n)}${unit ? " " + unit : ""}`;
+var rose = (label) => `${label} rose sharply`;
+var changeLine = (c) => `up from ${withUnit(c.from, c.unit)} since ${clock(c.since)}`;
+var andList = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+function changeSentence(rows) {
+  const byReading = new Map;
+  for (const { where, change } of [...rows].sort((a, b) => rank(a.change.reading) - rank(b.change.reading))) {
+    const g = byReading.get(change.reading) ?? { label: change.label, rooms: [] };
+    if (!g.rooms.includes(where))
+      g.rooms.push(where);
+    byReading.set(change.reading, g);
+  }
+  const groups = [...byReading.values()];
+  if (!groups.length)
+    return "";
+  const where = (rooms) => rooms.length === 1 ? rooms[0] : `${rooms.length} rooms`;
+  const same = groups.every((g) => g.rooms.join("|") === groups[0].rooms.join("|"));
+  if (same)
+    return `${rose(andList(groups.map((g) => g.label)))} in ${where(groups[0].rooms)}`;
+  return groups.map((g, i) => i === 0 ? `${rose(g.label)} in ${where(g.rooms)}` : `${g.label} in ${where(g.rooms)}`).join(", ");
+}
+function obsLine(from, to, unit, since, also) {
+  const span = `${whole(from)} → ${withUnit(to, unit)}`;
+  return [since !== undefined ? `${span} since ${clock(since)}` : span, also.length ? `also in ${andList(also)}` : ""].filter(Boolean).join(", ");
+}
+var backDown = (label) => `${label} back down`;
+function lasted(ms) {
+  const m = Math.max(1, Math.round(ms / 60000));
+  if (m < 60)
+    return `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
+function downLine(from, to, unit, since, end) {
+  const span = `${whole(from)} → ${withUnit(to, unit)}`;
+  return since !== undefined && end >= since ? `${span} · lasted ${lasted(end - since)}` : span;
+}
+
 // src/model.ts
 var METRICS = {
   co2: { key: "co2", label: "CO₂", unit: "ppm", level: (v) => v >= 2000 ? "warning" : v >= 1000 ? "caution" : "ok", word: () => "high" },
@@ -30,7 +116,7 @@ function validate(config) {
   return c;
 }
 function watched(config) {
-  const rooms = config.rooms.flatMap((r) => [...PRIMARY, ...SECONDARY, "purifier", "filter_life"].map((k) => r[k]).filter((e) => !!e));
+  const rooms = config.rooms.flatMap((r) => [...PRIMARY, ...SECONDARY, "purifier", "filter_life", "change"].map((k) => r[k]).filter((e) => !!e));
   return [
     ...rooms,
     ...config.lights?.entities ?? [],
@@ -127,10 +213,11 @@ function weatherDetails(a) {
     out.push({ label: "UV index", value: String(Math.round(uv)), spoken: `UV index ${Math.round(uv)}` });
   return out;
 }
-var SEV_ORDER = { warning: 0, caution: 1, offline: 2 };
+var SEV_ORDER = { warning: 0, caution: 1, offline: 2, ok: 3 };
 function problems(config, states) {
   const out = [];
   for (const r of config.rooms) {
+    const changes = parseChanges(r.change ? states[r.change] : undefined);
     for (const key of [...PRIMARY, ...SECONDARY]) {
       const entity = r[key];
       if (!entity)
@@ -148,7 +235,8 @@ function problems(config, states) {
           value: x.value,
           unit: x.unit,
           path: r.path,
-          limit: limitOf(key, x.level, x.word)
+          limit: limitOf(key, x.level, x.word),
+          change: changes.find((c) => c.reading === key)
         });
     }
     if (r.purifier && (!states[r.purifier] || states[r.purifier].state === "unavailable"))
@@ -159,8 +247,36 @@ function problems(config, states) {
         out.push({ severity: "caution", where: r.name, what: "Filter", value: String(Math.round(n)), unit: "% left", path: r.path, limit: { text: "Limit 10 % left", note: "time to replace it" } });
     }
   }
+  return sortRows(config, out);
+}
+function sortRows(config, rows) {
   const order = (p) => config.rooms.findIndex((r) => r.name === p.where);
-  return out.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || order(a) - order(b));
+  return rows.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || Number(!a.change) - Number(!b.change) || order(a) - order(b));
+}
+function withinRows(config, states) {
+  const out = [];
+  for (const r of config.rooms) {
+    for (const c of parseChanges(r.change ? states[r.change] : undefined)) {
+      const key = c.reading;
+      const entity = METRICS[key] ? r[key] : undefined;
+      const x = entity ? read(states, key, entity) : undefined;
+      if (x && x.level !== "ok")
+        continue;
+      if (!x && c.now === undefined)
+        continue;
+      out.push({
+        severity: "ok",
+        where: r.name,
+        what: c.label,
+        value: x ? x.value : whole(c.now),
+        unit: x ? x.unit : readingUnit(c.reading, c.unit),
+        path: r.path,
+        limit: { text: "" },
+        change: c
+      });
+    }
+  }
+  return sortRows(config, out);
 }
 var CONDITIONS = {
   "clear-night": "Clear",
@@ -231,11 +347,8 @@ function homeView(config, states, forecastToday) {
       details: weatherDetails(w.attributes)
     };
   }
-  return { system, problems: all, shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
+  return { system, problems: all, within: withinRows(config, states), shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
 }
-
-// src/util.ts
-var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // src/sheet.ts
 var sheetCss = `
@@ -297,6 +410,11 @@ var homeCss = `
   .pv small { font-size: 14px; margin-left: 3px; font-weight: 400; }
   /* "+N more · on the Air screen" spans the value column too, so it never widens the label column */
   .more .pk { grid-column: 2 / -1; color: var(--secondary-text-color); }
+  /* a reading that rose sharply: "up from 130 since 10:54" under the reading, quiet, wrapping (never cut) */
+  /* width 0 + min-width 100 %: it fills the two columns but never sizes them (else "PM2.5" is squeezed to a letter a line) */
+  .pc { grid-column: 2 / -1; width: 0; min-width: 100%; box-sizing: border-box; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); white-space: normal; overflow-wrap: anywhere; padding-bottom: 6px; }
+  /* the head's status line wraps: "Caution: VOC rose sharply in 2 rooms" is never cut */
+  .ts.say { white-space: normal; overflow: visible; }
   /* rooms: one line per room, temperature largest */
   .rooms { padding: 4px 12px; display: grid; }
   .rc { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 12px; min-height: 44px; padding: 6px 0; }
@@ -346,21 +464,28 @@ var icon = (name, cls = "") => `<span class="ic ${cls}"><ha-icon icon="${name}">
 var SECTION = {
   warning: { glyph: "▲", word: "Warning" },
   caution: { glyph: "●", word: "Caution" },
-  offline: { glyph: "◌", word: "Offline" }
+  offline: { glyph: "◌", word: "Offline" },
+  ok: { glyph: "", word: "Within limits" }
 };
-var LEVEL_ICON = { warning: "mdi:alert", caution: "mdi:alert-circle-outline", offline: "mdi:wifi-off" };
+var LEVEL_ICON = { warning: "mdi:alert", caution: "mdi:alert-circle-outline", offline: "mdi:wifi-off", ok: "mdi:air-filter" };
 var plural2 = (n, w) => `${n} ${w.toLowerCase()}${n === 1 || w === "Offline" ? "" : "s"}`;
 function statusPanel(v, statusGo) {
-  if (!v.problems.length)
-    return "";
   const shown = new Set(v.shown);
-  return ["warning", "caution", "offline"].filter((sev) => v.problems.some((p) => p.severity === sev)).map((sev, i) => {
-    const all = v.problems.filter((p) => p.severity === sev);
-    const rows = all.filter((p) => shown.has(p));
+  const sections = ["warning", "caution", "offline"].filter((sev) => v.problems.some((p) => p.severity === sev));
+  if (v.within.length)
+    sections.push("ok");
+  return sections.map((sev, i) => {
+    const all = sev === "ok" ? v.within : v.problems.filter((p) => p.severity === sev);
+    const rows = sev === "ok" ? all : all.filter((p) => shown.has(p));
     const hidden = all.length - rows.length;
     const word = SECTION[sev].word;
-    const text = i === 0 ? `<span class="tx grow"><span class="tn eb"><span>Air</span><span class="hint">Limits ›</span></span><span class="ts"><span class="strong">${word}</span></span></span>` : `<span class="tx"><span class="ts"><span class="strong">${word}</span></span></span>`;
-    const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(`Air ${word.toLowerCase()}: ${plural2(all.length, word)}. Show limits and sources`)}">${icon(LEVEL_ICON[sev], sev === "offline" ? "" : sev)}${text}</button>`;
+    const said = changeSentence(all.filter((p) => p.change).map((p) => ({ where: p.where, change: p.change })));
+    const status = said ? `<span class="strong">${word}:</span> ${esc(said)}` : `<span class="strong">${word}</span>`;
+    const limits = sev !== "ok" && v.problems.length > 0;
+    const text = i === 0 ? `<span class="tx grow"><span class="tn eb"><span>Air</span>${limits ? `<span class="hint">Limits ›</span>` : ""}</span><span class="ts${said ? " say" : ""}">${status}</span></span>` : `<span class="tx"><span class="ts${said ? " say" : ""}">${status}</span></span>`;
+    const spokenHead = sev === "ok" ? `Air, ${word.toLowerCase()}: ${said}` : `Air ${word.toLowerCase()}: ${plural2(all.length, word)}.${said ? ` ${said}.` : ""} Show limits and sources`;
+    const ic = icon(LEVEL_ICON[sev], sev === "offline" || sev === "ok" ? "" : sev);
+    const head = sev === "ok" ? `<div class="ph" role="heading" aria-level="2" aria-label="${esc(spoken(spokenHead))}">${ic}${text}</div>` : `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(spoken(spokenHead))}">${ic}${text}</button>`;
     let body = "";
     let lastWhere;
     for (const p of rows) {
@@ -384,9 +509,13 @@ function systemPanel(v) {
     return `<div class="panel full ${sev}">${head}<div class="pt">${body}</div></div>`;
   }).join("");
 }
+function rowLabel(p) {
+  const line = p.change ? `, ${changeLine(p.change)}` : "";
+  return spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}${line}`);
+}
 function problemRow(p, sameWhere) {
-  const label = spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`);
-  return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(label)}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${chem(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></button>`;
+  const line = p.change ? `<span class="pc">${esc(changeLine(p.change))}</span>` : "";
+  return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(rowLabel(p))}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${chem(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span>${line}</button>`;
 }
 function renderSheet(v, statusGo = "") {
   let body = "";
@@ -544,6 +673,12 @@ function parseEntries(rows, source) {
       out.push(c);
     } else if (v.t === "plan" && str("req"))
       out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
+    else if (v.t === "obs" && str("what") && typeof v.from === "number" && typeof v.to === "number") {
+      const since = typeof v.since === "number" ? v.since * 1000 : undefined;
+      const also = Array.isArray(v.also) ? v.also.filter((x) => typeof x === "string") : [];
+      const end = typeof v.at === "number" ? v.at * 1000 : undefined;
+      out.push({ kind: "obs", time, what: str("what"), dir: str("dir") === "down" ? "down" : "up", from: v.from, to: v.to, since, end, also, source });
+    }
   }
   return out.sort((a, b) => a.time - b.time);
 }
@@ -593,6 +728,9 @@ function pairEntries(entries, now, windowMs = 360000) {
   for (const e of entries)
     if (e.kind === "plan" && !used.has(e))
       items.push({ kind: "plan", entry: e });
+  for (const e of entries)
+    if (e.kind === "obs")
+      items.push({ kind: "obs", entry: e });
   const t = (i) => i.kind === "cmd" ? i.result?.time ?? i.entry.time : i.entry.time;
   return items.sort((a, b) => t(b) - t(a));
 }
@@ -613,7 +751,6 @@ function relative(ms, now) {
   const d = Math.round(h / 24);
   return d === 1 ? "Yesterday" : `${d} days ago`;
 }
-var clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 function day(ms, now) {
   const d = new Date(ms);
   const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
@@ -753,7 +890,13 @@ function byText(e) {
   const mode = e.d?.mode === "shadow" ? ", shadow mode" : "";
   return (BY[e.by] ?? e.by) + mode;
 }
+var obsWhat = (o) => o.dir === "down" ? backDown(readingLabel(o.what)) : rose(readingLabel(o.what));
+var obsDetail = (o) => o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
 function describe(i) {
+  if (i.kind === "obs") {
+    const o = i.entry;
+    return { tone: "normal", flag: "", what: obsWhat(o), cause: { kind: "reading", label: "Air", text: obsDetail(o) }, by: "", note: "", time: o.time, source: o.source };
+  }
   if (i.kind === "plan") {
     const p = i.entry;
     const shadow = p.d?.mode === "shadow" || /shadow/i.test(p.by);
@@ -792,14 +935,14 @@ function openProblem(items, now, hours = 24) {
 var NO_META = { room: "", device: "", type: "" };
 var noMeta = () => NO_META;
 var placeOf = (m, withRoom = true) => [m.device, withRoom ? m.room : ""].filter(Boolean).join(" · ");
+var metaFor = (i, m) => i.kind === "obs" ? { ...m, device: "Air", type: "air" } : m;
 function summary(items, now, metaOf = noMeta) {
   const i = items[0];
   if (!i)
     return "No changes recorded yet";
   const r = describe(i);
-  const what = r.what.replace(/ → /g, " to ");
-  const head = r.flag ? `${r.flag}: ${what}` : what;
-  return [placeOf(metaOf(i)), head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ");
+  const head = r.flag ? `${r.flag}: ${r.what}` : r.what;
+  return [placeOf(metaFor(i, metaOf(i))), head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ").replace(/ → /g, " to ");
 }
 var historyCss = `
   .hb { display: flex; align-items: center; gap: 12px; padding: 12px; min-height: 64px; width: 100%; box-sizing: border-box; border-radius: 12px;
@@ -870,6 +1013,8 @@ var flagHtml = (r) => r.flag ? `<span class="lead ${r.tone}">${esc(r.flag)}:</sp
 function markerIcon(r, m) {
   if (r.tone === "alert")
     return "mdi:alert-outline";
+  if (r.cause.kind === "reading")
+    return "mdi:air-filter";
   if (m.type === "light")
     return /^(Turned off|Went offline)/.test(r.what) ? "mdi:lightbulb-outline" : "mdi:lightbulb";
   if (m.type === "purifier")
@@ -878,7 +1023,7 @@ function markerIcon(r, m) {
 }
 function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
   if (status) {
-    const real = items.filter((i) => i.kind !== "plan");
+    const real = items.filter((i) => i.kind !== "plan" && i.kind !== "obs");
     const r = real[0] ? describe(real[0]) : undefined;
     const alert = r?.tone === "alert";
     const why = !r ? "" : alert ? `⚠ ${r.what} not applied` : r.tone === "waiting" ? `${r.what} requested, waiting…` : r.cause.text || r.what;
@@ -894,7 +1039,7 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
     body = `<span class="r1"><span class="tn">${esc(name)}</span></span><span class="one">No changes recorded yet</span>`;
   else {
     const why = r.cause.text || r.by;
-    const where = placeOf(metaOf(i));
+    const where = placeOf(metaFor(i, metaOf(i)));
     const sub = [where ? `<span class="rm">${esc(where)}</span>` : "", why ? esc(why) : ""].filter(Boolean).join(" · ");
     body = `<span class="r1"><span class="tn">${esc(name)}</span><span class="tm">${esc(relative(r.time, now))}</span></span><span class="one">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${sub ? `<span class="sub">${sub}</span>` : ""}`;
   }
@@ -903,9 +1048,9 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
 var itemKey = (i) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
 function renderRow(i, m, withRoom = true) {
   const r = describe(i);
-  const place = placeOf(m, withRoom);
+  const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
-  const spoken = [place, r.flag, r.what.replace(/ → /g, " to "), r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ");
+  const spoken = [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
   if (r.tone === "plan") {
     const tag = r.tag ? ` <span class="pill">${esc(r.tag)}</span>` : "";
     const sub = [place, r.cause.text].filter(Boolean).join(" · ");
@@ -946,6 +1091,19 @@ function eventRecords(i, windowMs = 360000) {
     const c = i.entry;
     return [{ t: c.time, kind: "Changed", text: c.from ? `${c.from} → ${c.to}` : c.to, note: causeOf(c).text || undefined }];
   }
+  if (i.kind === "obs") {
+    const o = i.entry;
+    const unit = readingUnit(o.what);
+    if (o.dir === "down")
+      return [
+        ...o.since !== undefined ? [{ t: o.since, kind: "Rise began", text: readingLabel(o.what) }] : [],
+        { t: o.time, kind: "Observed", text: `${obsWhat(o)}: ${Math.round(o.from)} → ${Math.round(o.to)}${unit ? " " + unit : ""}`, note: o.since !== undefined && (o.end ?? o.time) >= o.since ? `Lasted ${lasted((o.end ?? o.time) - o.since)}` : undefined }
+      ];
+    return [
+      ...o.since !== undefined ? [{ t: o.since, kind: "Before", text: `${readingLabel(o.what)} ${Math.round(o.from)}${unit ? " " + unit : ""}` }] : [],
+      { t: o.time, kind: "Observed", text: `${obsWhat(o)}: ${Math.round(o.from)} → ${Math.round(o.to)}${unit ? " " + unit : ""}`, note: o.also.length ? `Also in ${o.also.join(", ")}` : undefined }
+    ];
+  }
   if (i.kind === "plan")
     return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: "Not sent: nothing was changed" }];
   const out = [
@@ -979,7 +1137,7 @@ var eventSheetCss = `
 function renderEventSheet(i, m, now) {
   const r = describe(i);
   const title = [r.flag ? `${r.flag}: ${r.what}` : r.what, r.note].filter(Boolean).join(" · ");
-  const sub = [placeOf(m), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
+  const sub = [placeOf(metaFor(i, m)), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
   const recs = eventRecords(i).map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""}</li>`).join("");
   return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(sub)}</p><ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
 }
@@ -1014,7 +1172,7 @@ function filterQuery(f) {
 var isFiltered = (f) => !!(f.room || f.show !== "all" || f.q);
 function matches(i, f, metaOf) {
   const r = describe(i);
-  const m = metaOf(i);
+  const m = metaFor(i, metaOf(i));
   if (f.room && slug(m.room) !== f.room)
     return false;
   if (f.show === "problems" && !isProblem(i, r))
@@ -1023,7 +1181,7 @@ function matches(i, f, metaOf) {
     return false;
   if (f.show === "purifiers" && m.type !== "purifier")
     return false;
-  if (f.show === "changes" && i.kind !== "chg")
+  if (f.show === "changes" && i.kind !== "chg" && i.kind !== "obs")
     return false;
   if (f.show === "commands" && i.kind !== "cmd")
     return false;

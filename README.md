@@ -14,7 +14,7 @@ rests on colour alone). Only the first panel carries the name "Air" and the "Lim
 ┌ ⚠ Air                     Limits › ┐   red
 │   Warning                          │
 │ Bedroom        CO₂    2100 ppm     │
-│ Andrew's Room  PM2.5  41 µg/m³     │
+│ Office         PM2.5  41 µg/m³     │
 └────────────────────────────────────┘
 ┌ ⓘ Caution                          ┐   amber
 │ Bedroom        VOC    260          │
@@ -24,6 +24,11 @@ rests on colour alone). Only the first panel carries the name "Air" and the "Lim
 
 The `max_problems` cap applies worst-first; a level whose rows are all over the cap still gets its panel with
 "+N more", so no level disappears from Home.
+
+**Air changes** (a room's `change` sensor, from Air control): a reading that rose sharply sorts first in its panel,
+with "up from 130 since 10:54 AM" under it, and the panel's head says what happened after its level: "Caution: VOC
+rose sharply in 2 rooms". A rise still under its limits (PM2.5 0 → 12) gets a quiet, unlit panel of its own:
+"Within limits: PM2.5 rose sharply in Office". Nothing changed: Home looks exactly as without the sensor.
 
 Counts aren't shown; screen readers hear them ("Air warning: 2 warnings. Show limits and sources").
 Every panel's head opens a **Limits crossed** sheet listing every problem (also those behind "+N more"), the limit
@@ -51,6 +56,7 @@ rooms:
     voc: sensor.airgradient_living_room_voc_index
     purifier: fan.winix_living_room            # unavailable → Offline
     filter_life: sensor.winix_living_room_filter_life   # < 10 % → Caution
+    change: sensor.living_room_air_change      # optional: a reading that rose sharply (Air control)
 lights:
   path: /my-home/other
   entities: [light.living_room_couch, light.kitchen_kitchen]
@@ -105,12 +111,18 @@ log (10 days with HA's default recorder). Entries hold **data only**, everything
 {"t":"chg","from":"Auto · Low speed","to":"Manual · Turbo","src":"","at":1796250002}
 {"t":"plan","req":"turbo","pm":105,"op":"ge","lim":37.5,"ref":"WHO-IT3","by":"air_control","mode":"shadow","at":1796250010}
 {"t":"chg","from":"off","to":100,"src":"outside","scene":"Concentrate","at":1796250020}
+{"t":"obs","what":"voc","dir":"up","from":130,"to":485,"since":1796248440,"also":["Living Room"],"at":1796249880}
 ```
 
 Codes the card words: `req` auto · medium · high · turbo · plasmawave_off · notify (+ `tier`, `lvl`, `all`) · clear,
 `"on":1` to turn on too; a reason is a reading (`pm`, `op` ge|lt, `lim`, `ref` EU · WHO · WHO-IT3 · AQHI+, `avg`
 1h) or `why` fan_off · plasmawave · night_cap · sensor_offline · alert · normal · voc_burst (with `voc`, `base`) · voc_clear · voc_vent · odor (with `odor`) · odor_clear · odor_cap; `by` pm25_auto ("Purifier speed") · air_control (+
 `mode` shadow). Older entries written as text (`"req":"Turbo","why":"PM2.5 …"`) are shown as written.
+
+An **observation** (`obs`) is a reading that rose sharply (`what`: pm25 · co2 · nox · voc; `since` when it was still
+at `from`; `also`: other rooms where it rose too): "VOC rose sharply" with "130 → 485 since 10:54 AM, also in Living
+Room" under it. It is about the room's air, so the row reads "Air · Bedroom", stands alone and is listed under Show →
+Changes, not Purifiers.
 
 A **plan** is what a controller *would* do (e.g. one running in shadow mode): labelled "Plan", never paired.
 A **command** (what was asked, why, by whom) is paired with the first **change** observed within 6 minutes after

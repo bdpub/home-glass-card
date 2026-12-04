@@ -1,4 +1,6 @@
-import { esc } from "./util";
+import { clock, esc } from "./util";
+import { backDown, downLine, lasted, obsLine, readingLabel, readingUnit, rose } from "./air-change";
+export { clock };
 // layout: history — an append-only event log kept in a text helper (each value = one JSON entry; the helper's
 // recorded history is the log). Data and presentation are separate: entries hold facts only (what was asked,
 // what was observed, why); everything shown — "→", "waiting…", "not applied", times — is derived here.
@@ -17,6 +19,11 @@ import { esc } from "./util";
 //            the cause as text in "why" instead; both are read.
 //   plan:    {"t":"plan","req":"turbo","pm":105,"op":"ge","lim":37.5,"ref":"WHO-IT3","by":"air_control","mode":"shadow","at":…}
 //            (what a controller WOULD do; nothing was sent, so it is never paired with a change)
+//   obs:     {"t":"obs","what":"voc","dir":"up","from":130,"to":485,"since":<epoch s>,"also":["Living Room"],"at":…}
+//            (Air control saw a reading rise sharply: from → to since <since>; the same reading rose in `also` too.
+//            An observation of the air, not of a device: it stands alone, never pairs with a command)
+//            {"t":"obs","what":"voc","dir":"down","from":<peak>,"to":<at end>,"since":<rise start>,"at":<end>}
+//            (the same rise back to normal, by decay: "VOC back down · 485 → 160 · lasted 52 min")
 // "at" (epoch seconds) only makes consecutive identical entries distinct; the event time is the recorded time.
 
 export interface RawState {
@@ -29,7 +36,8 @@ export interface RawState {
 export type Entry =
   | { kind: "cmd"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string }
   | { kind: "chg"; time: number; from: string; to: string; why: string; src?: string; who?: string; name?: string; scene?: string; source?: string }
-  | { kind: "plan"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string };
+  | { kind: "plan"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string }
+  | { kind: "obs"; time: number; what: string; dir: string; from: number; to: number; since?: number; end?: number; also: string[]; source?: string };
 
 export type Status = "applied" | "waiting" | "not-applied";
 
@@ -44,7 +52,8 @@ type Plan = Extract<Entry, { kind: "plan" }>;
 export type Item =
   | { kind: "cmd"; entry: Cmd; status: Status; result?: Chg; plans: Plan[]; between: Chg[]; repeats: Cmd[] }
   | { kind: "chg"; entry: Extract<Entry, { kind: "chg" }> }
-  | { kind: "plan"; entry: Extract<Entry, { kind: "plan" }> };
+  | { kind: "plan"; entry: Extract<Entry, { kind: "plan" }> }
+  | { kind: "obs"; entry: Extract<Entry, { kind: "obs" }> };
 
 /** Parse recorded helper values into entries (oldest first); anything that isn't one of ours is skipped. */
 export function parseEntries(rows: RawState[], source?: string): Entry[] {
@@ -72,6 +81,12 @@ export function parseEntries(rows: RawState[], source?: string): Entry[] {
       out.push(c);
     }
     else if (v.t === "plan" && str("req")) out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
+    else if (v.t === "obs" && str("what") && typeof v.from === "number" && typeof v.to === "number") {
+      const since = typeof v.since === "number" ? v.since * 1000 : undefined;
+      const also = Array.isArray(v.also) ? v.also.filter((x): x is string => typeof x === "string") : [];
+      const end = typeof v.at === "number" ? v.at * 1000 : undefined; // a return to normal: when it ended
+      out.push({ kind: "obs", time, what: str("what"), dir: str("dir") === "down" ? "down" : "up", from: v.from, to: v.to, since, end, also, source });
+    }
   }
   return out.sort((a, b) => a.time - b.time);
 }
@@ -119,6 +134,7 @@ export function pairEntries(entries: Entry[], now: number, windowMs = 360_000): 
   }
   for (const e of entries) if (e.kind === "chg" && !used.has(e)) items.push({ kind: "chg", entry: e });
   for (const e of entries) if (e.kind === "plan" && !used.has(e)) items.push({ kind: "plan", entry: e });
+  for (const e of entries) if (e.kind === "obs") items.push({ kind: "obs", entry: e });
   const t = (i: Item) => (i.kind === "cmd" ? (i.result?.time ?? i.entry.time) : i.entry.time);
   return items.sort((a, b) => t(b) - t(a));
 }
@@ -145,7 +161,6 @@ export function relative(ms: number, now: number): string {
   return d === 1 ? "Yesterday" : `${d} days ago`;
 }
 
-export const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 export function day(ms: number, now: number): string {
   const d = new Date(ms);
   const midnight = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
@@ -199,7 +214,7 @@ export function diffActivity(from: string, to: string): string {
 
 // ---- why ----
 
-export type CauseKind = "auto" | "unit" | "person" | "automation" | "outside" | "plan" | "connection" | "other" | "none";
+export type CauseKind = "auto" | "unit" | "person" | "automation" | "outside" | "plan" | "connection" | "reading" | "other" | "none";
 export interface Cause {
   kind: CauseKind;
   label: string; // who/what acted, short
@@ -310,7 +325,18 @@ export interface Row {
   source?: string;
 }
 
+type Obs = Extract<Entry, { kind: "obs" }>;
+const obsWhat = (o: Obs) => (o.dir === "down" ? backDown(readingLabel(o.what)) : rose(readingLabel(o.what)));
+const obsDetail = (o: Obs) =>
+  o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
+
 export function describe(i: Item): Row {
+  if (i.kind === "obs") {
+    // an observation of the air: what happened leads ("VOC rose sharply", "VOC back down"); the numbers and when
+    // (or how long it lasted) are the detail line
+    const o = i.entry;
+    return { tone: "normal", flag: "", what: obsWhat(o), cause: { kind: "reading", label: "Air", text: obsDetail(o) }, by: "", note: "", time: o.time, source: o.source };
+  }
   if (i.kind === "plan") {
     const p = i.entry;
     const shadow = p.d?.mode === "shadow" || /shadow/i.test(p.by);
@@ -366,15 +392,16 @@ export const noMeta: MetaOf = () => NO_META;
 
 /** "Front door · Hallway" (room left out when the list is already one room). */
 export const placeOf = (m: Meta, withRoom = true) => [m.device, withRoom ? m.room : ""].filter(Boolean).join(" · ");
+/** An air observation is about the room's air, not the device whose log carries it: "Air · Bedroom". */
+export const metaFor = (i: Item, m: Meta): Meta => (i.kind === "obs" ? { ...m, device: "Air", type: "air" } : m);
 
 /** Plain sentences for the newest item: the button's accessible name (no symbols that read badly). */
 export function summary(items: Item[], now: number, metaOf: MetaOf = noMeta): string {
   const i = items[0];
   if (!i) return "No changes recorded yet";
   const r = describe(i);
-  const what = r.what.replace(/ → /g, " to ");
-  const head = r.flag ? `${r.flag}: ${what}` : what;
-  return [placeOf(metaOf(i)), head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ");
+  const head = r.flag ? `${r.flag}: ${r.what}` : r.what;
+  return [placeOf(metaFor(i, metaOf(i))), head, r.cause.text, relative(r.time, now)].filter(Boolean).join(". ").replace(/ → /g, " to ");
 }
 
 export const historyCss = `
@@ -453,6 +480,7 @@ export const flagHtml = (r: Row) => (r.flag ? `<span class="lead ${r.tone}">${es
 /** The marker on the rail: what kind of device, and (for lights) on or off; problems get an alert sign. */
 export function markerIcon(r: Row, m: Meta): string {
   if (r.tone === "alert") return "mdi:alert-outline";
+  if (r.cause.kind === "reading") return "mdi:air-filter"; // the air, not the device whose log it is in
   if (m.type === "light") return /^(Turned off|Went offline)/.test(r.what) ? "mdi:lightbulb-outline" : "mdi:lightbulb";
   if (m.type === "purifier") return "mdi:air-purifier";
   return "mdi:history";
@@ -471,7 +499,7 @@ export interface StatusText {
  */
 export function renderHistoryButton(items: Item[], now: number, name: string, go: string, status?: StatusText, metaOf: MetaOf = noMeta): string {
   if (status) {
-    const real = items.filter((i) => i.kind !== "plan");
+    const real = items.filter((i) => i.kind !== "plan" && i.kind !== "obs"); // neither explains the device's state
     const r = real[0] ? describe(real[0]) : undefined;
     const alert = r?.tone === "alert";
     const why = !r ? "" : alert ? `⚠ ${r.what} not applied` : r.tone === "waiting" ? `${r.what} requested, waiting…` : r.cause.text || r.what;
@@ -491,7 +519,7 @@ export function renderHistoryButton(items: Item[], now: number, name: string, go
   if (!i || !r) body = `<span class="r1"><span class="tn">${esc(name)}</span></span><span class="one">No changes recorded yet</span>`;
   else {
     const why = r.cause.text || r.by;
-    const where = placeOf(metaOf(i));
+    const where = placeOf(metaFor(i, metaOf(i)));
     const sub = [where ? `<span class="rm">${esc(where)}</span>` : "", why ? esc(why) : ""].filter(Boolean).join(" · ");
     body = `<span class="r1"><span class="tn">${esc(name)}</span><span class="tm">${esc(relative(r.time, now))}</span></span><span class="one">${flagHtml(r)}<span class="what">${esc(
       r.what,
@@ -511,9 +539,9 @@ export const itemKey = (i: Item) => `${i.entry.source ?? ""}|${i.entry.time}|${i
  */
 export function renderRow(i: Item, m: Meta, withRoom = true): string {
   const r = describe(i);
-  const place = placeOf(m, withRoom);
+  const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
-  const spoken = [place, r.flag, r.what.replace(/ → /g, " to "), r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ");
+  const spoken = [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
   if (r.tone === "plan") {
     // squint test: what didn't happen is an annotation on the timeline, not an event: a small dashed dot and two
     // quiet lines ("Not sent: Turbo [Shadow mode]" · where and why); still in words, details a tap away
@@ -580,6 +608,19 @@ export function eventRecords(i: Item, windowMs = 360_000): Record_[] {
     const c = i.entry;
     return [{ t: c.time, kind: "Changed", text: c.from ? `${c.from} → ${c.to}` : c.to, note: causeOf(c).text || undefined }];
   }
+  if (i.kind === "obs") {
+    const o = i.entry;
+    const unit = readingUnit(o.what);
+    if (o.dir === "down")
+      return [
+        ...(o.since !== undefined ? [{ t: o.since, kind: "Rise began", text: readingLabel(o.what) }] : []),
+        { t: o.time, kind: "Observed", text: `${obsWhat(o)}: ${Math.round(o.from)} → ${Math.round(o.to)}${unit ? " " + unit : ""}`, note: o.since !== undefined && (o.end ?? o.time) >= o.since ? `Lasted ${lasted((o.end ?? o.time) - o.since)}` : undefined },
+      ];
+    return [
+      ...(o.since !== undefined ? [{ t: o.since, kind: "Before", text: `${readingLabel(o.what)} ${Math.round(o.from)}${unit ? " " + unit : ""}` }] : []),
+      { t: o.time, kind: "Observed", text: `${obsWhat(o)}: ${Math.round(o.from)} → ${Math.round(o.to)}${unit ? " " + unit : ""}`, note: o.also.length ? `Also in ${o.also.join(", ")}` : undefined },
+    ];
+  }
   if (i.kind === "plan") return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: "Not sent: nothing was changed" }];
   const out: Record_[] = [
     // a decision that was carried out isn't "shadow" any more: name who decided, without the mode
@@ -614,7 +655,7 @@ export const eventSheetCss = `
 export function renderEventSheet(i: Item, m: Meta, now: number): string {
   const r = describe(i);
   const title = [r.flag ? `${r.flag}: ${r.what}` : r.what, r.note].filter(Boolean).join(" · ");
-  const sub = [placeOf(m), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
+  const sub = [placeOf(metaFor(i, m)), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
   const recs = eventRecords(i)
     .map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${
       x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""

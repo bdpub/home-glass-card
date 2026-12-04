@@ -1,4 +1,5 @@
 // Pure data layer: config + Home Assistant states → what to draw. No DOM, so it's testable.
+import { type AirChange, parseChanges, readingUnit, whole } from "./air-change";
 
 export interface RoomConfig {
   name: string;
@@ -10,6 +11,7 @@ export interface RoomConfig {
   purifier?: string; // fan entity: "unavailable" → Offline
   filter_life?: string; // % sensor: < 10 → Caution
   path?: string; // dashboard path to open on tap
+  change?: string; // Air control's change sensor (sensor.<monitor>_air_change): a reading that rose sharply
 }
 
 export interface CardConfig {
@@ -158,7 +160,7 @@ export function validate(config: unknown): CardConfig {
 /** Every entity the card reads, so it can skip redraws when none of them changed. */
 export function watched(config: CardConfig): string[] {
   const rooms = config.rooms.flatMap((r) =>
-    [...PRIMARY, ...SECONDARY, "purifier" as const, "filter_life" as const].map((k) => r[k]).filter((e): e is string => !!e),
+    [...PRIMARY, ...SECONDARY, "purifier" as const, "filter_life" as const, "change" as const].map((k) => r[k]).filter((e): e is string => !!e),
   );
   return [
     ...rooms,
@@ -217,9 +219,9 @@ export function view(config: CardConfig, states: States): RoomView[] {
 
 export type Severity = "warning" | "caution" | "offline";
 
-/** One line in the Status panel: where · what · value. */
+/** One line in the Air panel: where · what · value. "ok": a reading that rose sharply but is within its limits. */
 export interface Problem {
-  severity: Severity;
+  severity: Severity | "ok";
   where: string;
   what: string;
   value: string;
@@ -227,6 +229,8 @@ export interface Problem {
   path?: string;
   /** The limit that was crossed and who sets it, shown on request (ⓘ). */
   limit: Limit;
+  /** This reading rose sharply (Air control): the row sorts first and says "up from 130 since 10:54". */
+  change?: AirChange;
 }
 
 /** "Limit 2000 ppm" · <a href=url>Germany's UBA</a>, note */
@@ -279,7 +283,8 @@ export interface RoomLine {
 
 export interface HomeView {
   system: Problem[]; // Home Assistant's own health (its own panel), worst first
-  problems: Problem[]; // all of them, worst first
+  problems: Problem[]; // all of them, worst first (a reading that rose sharply first within its level)
+  within: Problem[]; // readings that rose sharply but are within their limits (shown, never counted as problems)
   shown: Problem[]; // the ones that fit
   more: number; // how many are behind "+N more"
   counts: string; // "1 warning, 2 cautions, 1 offline"
@@ -328,11 +333,12 @@ export function weatherDetails(a: Record<string, unknown>): Detail[] {
   return out;
 }
 
-const SEV_ORDER: Record<Severity, number> = { warning: 0, caution: 1, offline: 2 };
+const SEV_ORDER: Record<Severity | "ok", number> = { warning: 0, caution: 1, offline: 2, ok: 3 };
 
 export function problems(config: CardConfig, states: States): Problem[] {
   const out: Problem[] = [];
   for (const r of config.rooms) {
+    const changes = parseChanges(r.change ? states[r.change] : undefined);
     for (const key of [...PRIMARY, ...SECONDARY]) {
       const entity = r[key];
       if (!entity) continue;
@@ -350,6 +356,7 @@ export function problems(config: CardConfig, states: States): Problem[] {
           unit: x.unit,
           path: r.path,
           limit: limitOf(key, x.level, x.word),
+          change: changes.find((c) => c.reading === key),
         });
     }
     if (r.purifier && (!states[r.purifier] || states[r.purifier]!.state === "unavailable"))
@@ -359,8 +366,36 @@ export function problems(config: CardConfig, states: States): Problem[] {
       if (Number.isFinite(n) && n < 10) out.push({ severity: "caution", where: r.name, what: "Filter", value: String(Math.round(n)), unit: "% left", path: r.path, limit: { text: "Limit 10 % left", note: "time to replace it" } });
     }
   }
+  return sortRows(config, out);
+}
+
+/** Worst first; within a level, readings that rose sharply first; then room order (the sort keeps a room's order). */
+function sortRows(config: CardConfig, rows: Problem[]): Problem[] {
   const order = (p: Problem) => config.rooms.findIndex((r) => r.name === p.where);
-  return out.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || order(a) - order(b));
+  return rows.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || Number(!a.change) - Number(!b.change) || order(a) - order(b));
+}
+
+/**
+ * Readings that rose sharply but are within their limits (e.g. PM2.5 0 → 12): their own rows, level "ok". The level
+ * stays honest (no Caution for a reading under its limit); the change is what's worth seeing. A reading Home doesn't
+ * otherwise show (NOx) takes its value from the change itself.
+ */
+export function withinRows(config: CardConfig, states: States): Problem[] {
+  const out: Problem[] = [];
+  for (const r of config.rooms) {
+    for (const c of parseChanges(r.change ? states[r.change] : undefined)) {
+      const key = c.reading as Key;
+      const entity = METRICS[key] ? r[key] : undefined;
+      const x = entity ? read(states, key, entity) : undefined;
+      if (x && x.level !== "ok") continue; // a problem row already carries it (or the sensor is offline)
+      if (!x && c.now === undefined) continue;
+      out.push({
+        severity: "ok", where: r.name, what: c.label, value: x ? x.value : whole(c.now!), unit: x ? x.unit : readingUnit(c.reading, c.unit),
+        path: r.path, limit: { text: "" }, change: c,
+      });
+    }
+  }
+  return sortRows(config, out);
 }
 
 const CONDITIONS: Record<string, string> = {
@@ -430,5 +465,5 @@ export function homeView(config: CardConfig, states: States, forecastToday?: { t
     };
   }
 
-  return { system, problems: all, shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
+  return { system, problems: all, within: withinRows(config, states), shown, more: all.length - shown.length, counts, worst, rooms, lights, weather };
 }

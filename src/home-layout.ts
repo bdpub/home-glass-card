@@ -8,6 +8,7 @@
 import { type CardConfig, type HomeView, type Problem, type Reading, type Severity, actionsOf } from "./model";
 import { esc } from "./util";
 import { sheetCss } from "./sheet";
+import { changeLine, changeSentence } from "./air-change";
 
 export const homeCss = `
   .home { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
@@ -54,6 +55,11 @@ export const homeCss = `
   .pv small { font-size: 14px; margin-left: 3px; font-weight: 400; }
   /* "+N more · on the Air screen" spans the value column too, so it never widens the label column */
   .more .pk { grid-column: 2 / -1; color: var(--secondary-text-color); }
+  /* a reading that rose sharply: "up from 130 since 10:54" under the reading, quiet, wrapping (never cut) */
+  /* width 0 + min-width 100 %: it fills the two columns but never sizes them (else "PM2.5" is squeezed to a letter a line) */
+  .pc { grid-column: 2 / -1; width: 0; min-width: 100%; box-sizing: border-box; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); white-space: normal; overflow-wrap: anywhere; padding-bottom: 6px; }
+  /* the head's status line wraps: "Caution: VOC rose sharply in 2 rooms" is never cut */
+  .ts.say { white-space: normal; overflow: visible; }
   /* rooms: one line per room, temperature largest */
   .rooms { padding: 4px 12px; display: grid; }
   .rc { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 12px; min-height: 44px; padding: 6px 0; }
@@ -104,37 +110,49 @@ export const chem = (t: string) => esc(t).replace(/₂/g, `<span class="sub2">2<
 export const spoken = (t: string) => t.replace(/₂/g, "2");
 const icon = (name: string, cls = "") => `<span class="ic ${cls}"><ha-icon icon="${name}"></ha-icon></span>`;
 
-const SECTION: Record<Severity, { glyph: string; word: string }> = {
+type Section = Severity | "ok";
+const SECTION: Record<Section, { glyph: string; word: string }> = {
   warning: { glyph: "▲", word: "Warning" },
   caution: { glyph: "●", word: "Caution" },
   offline: { glyph: "◌", word: "Offline" },
+  ok: { glyph: "", word: "Within limits" }, // a reading that rose sharply, still under its limits
 };
 
 /** The head icon's shape differs per level, so severity never rests on colour alone. */
-const LEVEL_ICON: Record<Severity, string> = { warning: "mdi:alert", caution: "mdi:alert-circle-outline", offline: "mdi:wifi-off" };
+const LEVEL_ICON: Record<Section, string> = { warning: "mdi:alert", caution: "mdi:alert-circle-outline", offline: "mdi:wifi-off", ok: "mdi:air-filter" };
 const plural = (n: number, w: string) => `${n} ${w.toLowerCase()}${n === 1 || w === "Offline" ? "" : "s"}`;
 
 // Annunciator: one lit panel per severity present (red Warning, amber Caution, grey Offline), worst first.
 // Each names its level once; no headings inside. Only the first carries the name "Air" and the "Limits ›" hint;
 // every head still opens the sheet. The max_problems cap applies worst-first, and a panel whose rows are all
 // over the cap still shows, with "+N more", so no level ever disappears from Home. Nothing wrong: no panel.
+// Air changes (a reading that rose sharply): the panel's status line says what happened after its level
+// ("Caution: VOC rose sharply in 2 rooms"), those rows come first with "up from 130 since 10:54" under the reading.
+// A rise still within the limits gets a quiet, unlit panel of its own ("Within limits: PM2.5 rose sharply in …"):
+// no colour, no new level; its head is not a button (no limit was crossed, so there is no sheet to show).
 function statusPanel(v: HomeView, statusGo: string): string {
-  if (!v.problems.length) return "";
   const shown = new Set(v.shown);
-  return (["warning", "caution", "offline"] as Severity[])
-    .filter((sev) => v.problems.some((p) => p.severity === sev))
+  const sections: Section[] = (["warning", "caution", "offline"] as Severity[]).filter((sev) => v.problems.some((p) => p.severity === sev));
+  if (v.within.length) sections.push("ok");
+  return sections
     .map((sev, i) => {
-      const all = v.problems.filter((p) => p.severity === sev);
-      const rows = all.filter((p) => shown.has(p));
+      const all = sev === "ok" ? v.within : v.problems.filter((p) => p.severity === sev);
+      const rows = sev === "ok" ? all : all.filter((p) => shown.has(p));
       const hidden = all.length - rows.length;
       const word = SECTION[sev].word;
+      const said = changeSentence(all.filter((p) => p.change).map((p) => ({ where: p.where, change: p.change! })));
+      const status = said ? `<span class="strong">${word}:</span> ${esc(said)}` : `<span class="strong">${word}</span>`;
+      const limits = sev !== "ok" && v.problems.length > 0;
       const text =
         i === 0
-          ? `<span class="tx grow"><span class="tn eb"><span>Air</span><span class="hint">Limits ›</span></span><span class="ts"><span class="strong">${word}</span></span></span>`
-          : `<span class="tx"><span class="ts"><span class="strong">${word}</span></span></span>`;
-      const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(
-        `Air ${word.toLowerCase()}: ${plural(all.length, word)}. Show limits and sources`,
-      )}">${icon(LEVEL_ICON[sev], sev === "offline" ? "" : sev)}${text}</button>`;
+          ? `<span class="tx grow"><span class="tn eb"><span>Air</span>${limits ? `<span class="hint">Limits ›</span>` : ""}</span><span class="ts${said ? " say" : ""}">${status}</span></span>`
+          : `<span class="tx"><span class="ts${said ? " say" : ""}">${status}</span></span>`;
+      const spokenHead = sev === "ok" ? `Air, ${word.toLowerCase()}: ${said}` : `Air ${word.toLowerCase()}: ${plural(all.length, word)}.${said ? ` ${said}.` : ""} Show limits and sources`;
+      const ic = icon(LEVEL_ICON[sev], sev === "offline" || sev === "ok" ? "" : sev);
+      const head =
+        sev === "ok"
+          ? `<div class="ph" role="heading" aria-level="2" aria-label="${esc(spoken(spokenHead))}">${ic}${text}</div>`
+          : `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(spoken(spokenHead))}">${ic}${text}</button>`;
       let body = "";
       let lastWhere: string | undefined;
       for (const p of rows) {
@@ -171,9 +189,15 @@ function systemPanel(v: HomeView): string {
     .join("");
 }
 
+/** VoiceOver: "Caution: Bedroom, VOC 478, up from 130 since 10:54 AM" (level first, then the row as read). */
+export function rowLabel(p: Problem): string {
+  const line = p.change ? `, ${changeLine(p.change)}` : "";
+  return spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}${line}`);
+}
+
 function problemRow(p: Problem, sameWhere: boolean): string {
-  const label = spoken(`${SECTION[p.severity].word}: ${p.where}, ${p.what} ${p.value}${p.unit ? " " + p.unit : ""}`);
-  return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(label)}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${chem(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></button>`;
+  const line = p.change ? `<span class="pc">${esc(changeLine(p.change))}</span>` : "";
+  return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(rowLabel(p))}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${chem(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span>${line}</button>`;
 }
 
 /** The "Limits crossed" sheet — every problem (not only the shown ones), its limit, and a full-width link to the standard. */

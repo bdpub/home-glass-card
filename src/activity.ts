@@ -1,6 +1,6 @@
 // mode: log — one house-wide activity log with search and two labelled menus (Room, Show). Filters live in the URL
 // (?room=living-room&show=problems&q=turbo), so other cards can link to the log already filtered.
-import { type Item, type MetaOf, describe, historyCss, isProblem, renderRows } from "./history";
+import { type Item, type MetaOf, describe, historyCss, isProblem, metaFor, renderRows } from "./history";
 import { esc } from "./util";
 
 
@@ -41,12 +41,13 @@ export const isFiltered = (f: Filter) => !!(f.room || f.show !== "all" || f.q);
 
 export function matches(i: Item, f: Filter, metaOf: MetaOf): boolean {
   const r = describe(i);
-  const m = metaOf(i);
+  const m = metaFor(i, metaOf(i)); // an air observation is the room's air (type "air"), not its purifier
   if (f.room && slug(m.room) !== f.room) return false;
   if (f.show === "problems" && !isProblem(i, r)) return false;
   if (f.show === "lights" && m.type !== "light") return false;
   if (f.show === "purifiers" && m.type !== "purifier") return false;
-  if (f.show === "changes" && i.kind !== "chg") return false;
+  // Changes: what was observed to change, a device's state or the air (a reading that rose sharply)
+  if (f.show === "changes" && i.kind !== "chg" && i.kind !== "obs") return false;
   if (f.show === "commands" && i.kind !== "cmd") return false;
   if (f.show === "plans" && i.kind !== "plan") return false;
   if (f.q) {

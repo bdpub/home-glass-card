@@ -9,7 +9,7 @@ const items = pairEntries(
   [
     ...parseEntries([r({ t: "cmd", req: "Turbo", why: "PM2.5 28 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 0)], "Living Room"),
     ...parseEntries([r({ t: "chg", from: "Auto · Low speed", to: "Offline", why: "went offline (power or Wi-Fi)" }, 10)], "Bedroom"),
-    ...parseEntries([r({ t: "chg", from: "Auto · Low speed", to: "Auto · Sleep speed", why: "Winix Auto (odor)" }, 20)], "Andrew's Room"),
+    ...parseEntries([r({ t: "chg", from: "Auto · Low speed", to: "Auto · Sleep speed", why: "Winix Auto (odor)" }, 20)], "Kids' Room"),
     ...parseEntries([r({ t: "plan", req: "High", why: "PM2.5 105", by: "Air control (shadow)" }, 30)], "Living Room"),
   ],
   now,
@@ -22,7 +22,7 @@ test("filters: URL round trip, defaults omitted, junk ignored", () => {
   expect(parseFilter("?show=bogus")).toEqual({ room: "", show: "all", q: "" });
   expect(filterQuery({ room: "", show: "all", q: "" })).toBe("");
   expect(filterQuery({ room: "bedroom", show: "plans", q: "" })).toBe("?room=bedroom&show=plans");
-  expect(slug("Andrew's Room")).toBe("andrews-room");
+  expect(slug("Kids' Room")).toBe("kids-room");
 });
 test("filters: room, kind, problems, search (all words, rendered text)", () => {
   expect(pick("")).toHaveLength(4);
@@ -38,7 +38,7 @@ import { renderResults } from "./activity";
 import { openProblem } from "./history";
 
 test("results: the room is left out when one room is picked; empty state names the filter and offers Clear", () => {
-  const rooms = ["Living Room", "Bedroom", "Andrew's Room"];
+  const rooms = ["Living Room", "Bedroom", "Kids' Room"];
   const all = renderResults(items, now, parseFilter(""), rooms, roomOf);
   expect(all).toContain('<span class="pl">Bedroom</span>');
   expect(all).toContain('class="res" role="status" hidden'); // no count line when nothing is filtered
