@@ -197,7 +197,7 @@ describe("Activity: the return to normal (dir down, ISA-18.2 style)", () => {
   const items = pairEntries(parseEntries([at(rise, S(11, 18)), at(down, end)], "br"), (end + 60) * 1000);
   const d = items[0]!;
   test("how long it lasted: minutes, then hours and minutes", () => {
-    expect([52, 1, 0.2, 60, 65, 125].map((m) => lasted(m * 60_000))).toEqual(["52 min", "1 min", "1 min", "1 h", "1 h 5 min", "2 h 5 min"]);
+    expect([52, 1, 0.2, 60, 65, 125].map((m) => lasted(m * 60_000))).toEqual(["52 min", "1 min", "under a minute", "1 h", "1 h 5 min", "2 h 5 min"]);
     expect(downLine(485, 160, "", start * 1000, end * 1000)).toBe("485 → 160 · lasted 52 min");
     expect(downLine(31, 9, "µg/m³", start * 1000, (start + 3900) * 1000)).toBe("31 → 9 µg/m³ · lasted 1 h 5 min");
     expect(downLine(485, 160, "", undefined, end * 1000)).toBe("485 → 160");

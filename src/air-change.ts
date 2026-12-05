@@ -10,7 +10,7 @@
 //                             {"t":"obs","what":"voc","dir":"down","from":<peak>,"to":<at end>,"since":<rise start>,"at":<end>}
 // Facts in, words out: "VOC rose sharply in 2 rooms", "up from 130 since 10:54", "130 → 485 since 10:54, also in
 // Living Room". Clock times, the reading's own unit, no percentages.
-import { clock } from "./util";
+import { clock, duration } from "./util";
 
 /** The readings Air control watches, main reading first (its own ranking: pm25 > co2 > nox > voc). */
 const READINGS: Record<string, { label: string; unit: string }> = {
@@ -129,13 +129,8 @@ export function obsLine(from: number, to: number, unit: string, since: number | 
   return [since !== undefined ? `${span} since ${clock(since)}` : span, also.length ? `also in ${andList(also)}` : ""].filter(Boolean).join(", ");
 }
 
-/** How long something lasted: "52 min", "1 h", "1 h 5 min" (whole minutes, at least 1). */
-export function lasted(ms: number): string {
-  const m = Math.max(1, Math.round(ms / 60_000));
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
-}
+/** How long something lasted (one wording for the whole card, see util.ts). */
+export const lasted = duration;
 
 /** A return-to-normal row's detail line: "485 → 160 · lasted 52 min" (from the rise's start to its end). */
 export function downLine(from: number, to: number, unit: string, since: number | undefined, end: number): string {

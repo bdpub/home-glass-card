@@ -226,6 +226,7 @@ class HomeGlassCard extends HTMLElement {
 
   // ---- layout: history (append-only log in a text helper) ----
   private hist: Record<string, RawState[]> = {};
+  private histStart?: number; // ms: the loaded window's start (a state dated there began earlier: no duration)
   private statusState: unknown;
   private histState: unknown[] = [];
   private logsOf() {
@@ -238,7 +239,12 @@ class HomeGlassCard extends HTMLElement {
     // merging several logs is presentation: each keeps its own entries
     const multi = c.layout === "home" || !!c.logs?.length;
     // an entry's source is its log (the helper's entity id); where and on what come from the log's config (metaOf)
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined)), Date.now());
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined, {
+          // how long each state lasted: purifiers only (lights' brightness stretches are noise), from the device's
+          // whole loaded log, before any Room / Show / search filter
+          durations: (l.type ?? "purifier") === "purifier",
+          windowStart: this.histStart,
+        })), Date.now());
   }
   /** Room / device / type / device entity of an item, from the config of the log it came from. */
   private metaOf(): MetaOf {
@@ -277,12 +283,14 @@ class HomeGlassCard extends HTMLElement {
     const h = this._hass;
     if (!h?.callWS) return;
     const ids = this.logsOf().map((l) => l.entity);
-    const start = new Date(Date.now() - (c.hours ?? 240) * 3600e3).toISOString();
+    const startMs = Date.now() - (c.hours ?? 240) * 3600e3;
+    const start = new Date(startMs).toISOString();
     try {
       const r = await h.callWS<Record<string, RawState[]>>({
         type: "history/history_during_period", start_time: start, entity_ids: ids,
         include_start_time_state: true, significant_changes_only: false, minimal_response: false, no_attributes: true,
       });
+      this.histStart = startMs;
       this.hist = Object.fromEntries(ids.map((id) => [id, r[id] ?? []]));
     } catch {
       this.hist = {};

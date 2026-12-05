@@ -182,6 +182,14 @@ itself (e.g. storage wear): nothing is shown until one reaches `caution`; then a
 On the Home layout, `activity: {logs, show: problems, problems_path, problem_hours}` draws the Activity button only
 while a problem is unresolved (a command not applied, a device offline; default within 24 h).
 
+**How long the previous state lasted** (v0.24.0-beta.3, purifier logs only): change and command rows lead their second
+line with "Was High for 12 min", worked out from the log's own times (nothing is stored). Only the field that changed
+is named ("Was High", "Was Auto", "Was Auto, Low speed"); command rows name the field the command asked for. No
+duration when the start isn't in the loaded log, after a gap, under a minute, or for the state that's still going. A
+flip back to the same state within 60 s, and a return to the same state after at most `RESTORE_MS` (15 min) offline
+(a restart), count as one stretch; the details sheet notes them ("Winix briefly reported Sleep at 3:31 PM",
+"Includes 3 min offline, 2:10 PM to 2:13 PM"). From 48 h, days ("8 days 22 h"). Lights have no durations.
+
 ## `layout: rooms` (default) — room detail
 
 Each room as a raised console module. Readings sit in recessed wells: the two that call for action

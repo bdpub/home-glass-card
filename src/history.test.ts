@@ -87,10 +87,10 @@ describe("activity log presentation", () => {
       ["Auto", "Smell cleared · VOC 105", "Air control, shadow mode"],
     ]);
     expect(rows.map((r) => [r.what, r.cause.text, r.by]).reverse().slice(0, -2)).toEqual([
-      ["Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", "Purifier speed"],
-      ["Auto", "PM2.5 8 µg/m³ < 10", "Purifier speed"],
+      ["Turbo", "PM2.5 32 µg/m³ ≥\u00a0EU\u00a0limit\u00a025", "Purifier speed"], // the comparison never wraps (non-breaking)
+      ["Auto", "PM2.5 8 µg/m³ <\u00a010", "Purifier speed"],
       ["Turn on · Auto", "Was switched off; purifiers are kept on", "Purifier speed"],
-      ["Turbo", "PM2.5 105 µg/m³ ≥ WHO interim target 37.5", "Air control, shadow mode"],
+      ["Turbo", "PM2.5 105 µg/m³ ≥\u00a0WHO\u00a0interim\u00a0target\u00a037.5", "Air control, shadow mode"],
       ["Notify: Very high (critical, everyone)", "PM2.5 1-hour mean 123 µg/m³", "Air control, shadow mode"],
       ["Medium", "Night: bedrooms stay quiet", "Air control, shadow mode"],
       ["Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", "Purifiers follow PM2.5"],

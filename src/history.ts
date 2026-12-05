@@ -1,4 +1,4 @@
-import { clock, esc } from "./util";
+import { clock, duration, durationSpoken, esc } from "./util";
 import { backDown, downLine, lasted, obsLine, readingLabel, readingUnit, rose } from "./air-change";
 export { clock };
 // layout: history — an append-only event log kept in a text helper (each value = one JSON entry; the helper's
@@ -35,7 +35,7 @@ export interface RawState {
 // `source` (e.g. "Living Room purifier") is presentation context added when several logs are merged; not stored.
 export type Entry =
   | { kind: "cmd"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string }
-  | { kind: "chg"; time: number; from: string; to: string; why: string; src?: string; who?: string; name?: string; scene?: string; source?: string }
+  | { kind: "chg"; time: number; from: string; to: string; why: string; src?: string; who?: string; name?: string; scene?: string; source?: string; stretch?: Stretch; blip?: "out" | "back" }
   | { kind: "plan"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string }
   | { kind: "obs"; time: number; what: string; dir: string; from: number; to: number; since?: number; end?: number; also: string[]; source?: string };
 
@@ -55,8 +55,55 @@ export type Item =
   | { kind: "plan"; entry: Extract<Entry, { kind: "plan" }> }
   | { kind: "obs"; entry: Extract<Entry, { kind: "obs" }> };
 
-/** Parse recorded helper values into entries (oldest first); anything that isn't one of ours is skipped. */
-export function parseEntries(rows: RawState[], source?: string): Entry[] {
+/**
+ * How long the state a change left had lasted (presentation, derived from the log's own times; nothing is stored).
+ * `start`: when that state began; `breaks`: brief interruptions merged into it (a flip back within 60 s, or a restore
+ * to the same state after a short time offline, e.g. a Home Assistant restart).
+ */
+export interface Stretch {
+  start: number;
+  breaks: { state: string; at: number; until: number }[];
+}
+export interface ParseOptions {
+  /** Work out how long each state lasted (purifier logs; lights' level changes are noise). */
+  durations?: boolean;
+  /** ms: the loaded window's start. HA dates the state it had then to the window's start, not when it began. */
+  windowStart?: number;
+}
+const BLIP_MS = 60_000; // a flip back to the same state within a minute is one stretch (Winix's cloud catching up)
+const RESTORE_MS = 15 * 60_000; // back to the same state after this long offline at most: one stretch (a restart)
+
+/**
+ * Each change's `stretch`: the state it left, from that state's start (the same log's previous change that ended in
+ * it), never guessed: no such change, a gap (the previous change ended in another state), or a start at the window's
+ * start, and there is none. Interruptions that return to the same state (a flip back within 60 s; a restore after
+ * a short time offline) don't start a new stretch: the change that left is marked `blip: "out"` (its row shows no
+ * duration), the one that came back `blip: "back"`.
+ */
+function stretches(out: Entry[], windowStart?: number) {
+  type Cur = { state: string; start?: number; breaks: Stretch["breaks"] };
+  let cur: Cur | undefined;
+  let before: (Cur & { leftAt: number; left: Chg }) | undefined; // the stretch the last change left
+  for (const e of out) {
+    if (e.kind !== "chg") continue;
+    if (cur && cur.state === e.from && cur.start !== undefined) e.stretch = { start: cur.start, breaks: cur.breaks };
+    const gap = before ? e.time - before.leftAt : Infinity;
+    const resumes = !!before && before.left.to === e.from && e.to === before.state && (gap <= BLIP_MS || (e.from === "Offline" && gap <= RESTORE_MS));
+    const left = cur;
+    if (resumes) {
+      before!.left.blip = "out";
+      e.blip = "back";
+      cur = { state: e.to, start: before!.start, breaks: [...before!.breaks, { state: e.from, at: before!.leftAt, until: e.time }] };
+    } else {
+      const dated = windowStart === undefined || e.time > windowStart + 1000;
+      cur = { state: e.to, start: dated ? e.time : undefined, breaks: [] };
+    }
+    before = left ? { ...left, leftAt: e.time, left: e } : undefined;
+  }
+}
+
+/** Parse recorded helper values (one log) into entries (oldest first); anything that isn't one of ours is skipped. */
+export function parseEntries(rows: RawState[], source?: string, opts: ParseOptions = {}): Entry[] {
   const out: Entry[] = [];
   for (const r of rows) {
     const time = (r.lc ?? r.lu ?? 0) * 1000;
@@ -88,7 +135,9 @@ export function parseEntries(rows: RawState[], source?: string): Entry[] {
       out.push({ kind: "obs", time, what: str("what"), dir: str("dir") === "down" ? "down" : "up", from: v.from, to: v.to, since, end, also, source });
     }
   }
-  return out.sort((a, b) => a.time - b.time);
+  out.sort((a, b) => a.time - b.time);
+  if (opts.durations) stretches(out, opts.windowStart);
+  return out;
 }
 
 /** Does an observed state carry out a request? ("Medium" ← "Manual · Medium speed"; "Auto" ← "Auto · Sleep speed") */
@@ -301,7 +350,8 @@ export function reasonText(e: Ask): string {
     const head = d.avg === "1h" ? `PM2.5 1-hour mean ${num(d.pm)} µg/m³` : `PM2.5 ${num(d.pm)} µg/m³`;
     if (typeof d.lim !== "number") return head;
     const ref = typeof d.ref === "string" ? `${REF[d.ref] ?? d.ref} ` : "";
-    return `${head} ${d.op === "lt" ? "<" : "≥"} ${ref}${d.lim}`; // limits exactly as set (37.5)
+    // the comparison never wraps mid-way ("< 10", "≥ EU limit 25" stay together: non-breaking spaces)
+    return `${head} ${`${d.op === "lt" ? "<" : "≥"} ${ref}${d.lim}`.replace(/ /g, "\u00a0")}`; // limits exactly as set (37.5)
   }
   return cap(e.why);
 }
@@ -321,8 +371,62 @@ export interface Row {
   by: string; // the automation or controller that asked ("" for observed changes)
   note: string; // "applied in 2 s", ""
   tag?: string; // a small label beside the status, e.g. "Shadow mode" (repeats what the words say; never alone)
+  was?: Was; // the state the device left and how long it had lasted: "Was High for 12 min" (rows only)
   time: number;
   source?: string;
+}
+
+/** The state a change left, how long it lasted and what briefly interrupted it. */
+export interface Was {
+  name: string; // "High", "Auto", "Auto, Low speed", "Off"
+  start: number;
+  end: number;
+  breaks: Stretch["breaks"];
+}
+
+/**
+ * The state a change left, naming only what the row changed (never a "·" inside): speed only → "High"; mode only →
+ * "Auto"; both → "Auto, Low speed"; PlasmaWave only → "PlasmaWave on"; to Off / Offline → the whole state
+ * ("Auto, Low speed"); a plain state → as written ("Off", "Offline").
+ */
+export function stateName(from: string, to: string): string {
+  const a = parseActivity(from);
+  const b = parseActivity(to);
+  if (!a) return from.replace(/ · /g, ", ");
+  const whole = `${a.mode}, ${a.speed}`;
+  if (!b) return whole;
+  const mode = a.mode !== b.mode;
+  const speed = a.speed !== b.speed;
+  if (mode && speed) return whole;
+  if (mode) return a.mode;
+  if (speed) return a.speed.replace(/ speed$/, "");
+  return a.pw !== b.pw ? `PlasmaWave ${a.pw ? "on" : "off"}` : whole;
+}
+
+/** A change's Was, or none: no known start, a sub-minute stretch (adds nothing), or a change that only briefly interrupted a stretch. */
+export function previousState(c?: Chg): Was | undefined {
+  const s = c?.stretch;
+  if (!c || !s || c.blip === "out" || c.time - s.start < 60_000) return undefined;
+  return { name: stateName(c.from, c.to), start: s.start, end: c.time, breaks: s.breaks };
+}
+/** "Was High for 12 min" (on screen) / "Was High for 12 minutes" (VoiceOver). */
+export const wasText = (w: Was) => `Was ${w.name} for ${duration(w.end - w.start)}`;
+export const wasSpoken = (w: Was) => `Was ${w.name} for ${durationSpoken(w.end - w.start)}`;
+/** A command's state before it: the one its first real observed change left (stale flips that came back skipped). */
+const firstChange = (i: Extract<Item, { kind: "cmd" }>) => [...i.between, ...(i.result ? [i.result] : [])].find((c) => !c.blip);
+/**
+ * A command row names the field the command asked for: "Auto" (a mode) → the mode it left ("Was Manual"); a speed
+ * ("Turbo") → the speed it left ("Was Low"); PlasmaWave off → "Was PlasmaWave on". Otherwise as for a change.
+ */
+function cmdWas(e: Cmd, c?: Chg): Was | undefined {
+  const w = previousState(c);
+  const a = c ? parseActivity(c.from) : undefined;
+  if (!w || !a) return w;
+  const ask = askText(e).toLowerCase();
+  if (ask.endsWith("auto")) return { ...w, name: a.mode };
+  if (ask.includes("plasmawave off")) return { ...w, name: `PlasmaWave ${a.pw ? "on" : "off"}` };
+  if (["sleep", "low", "medium", "high", "turbo"].some((x) => ask.split(/[^a-z]+/).includes(x))) return { ...w, name: a.speed.replace(/ speed$/, "") };
+  return w;
 }
 
 type Obs = Extract<Entry, { kind: "obs" }>;
@@ -344,7 +448,7 @@ export function describe(i: Item): Row {
   }
   if (i.kind === "chg") {
     const c = i.entry;
-    return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", time: c.time, source: c.source };
+    return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", was: previousState(c), time: c.time, source: c.source };
   }
   const c = i.entry;
   const cause: Cause = { kind: "automation", label: "Automation", text: reasonText(c) };
@@ -352,7 +456,7 @@ export function describe(i: Item): Row {
   const by = byText(c);
   if (i.result) {
     const s = Math.round((i.result.time - c.time) / 1000);
-    return { tone: "normal", flag: "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", time: i.result.time, source: c.source };
+    return { tone: "normal", flag: "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", was: cmdWas(c, firstChange(i)), time: i.result.time, source: c.source };
   }
   return i.status === "waiting"
     ? { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source }
@@ -466,6 +570,7 @@ export const historyCss = `
   .ev .w .what { font-weight: 400; } /* one bold line per row: the device; the change reads as its state */
   .ev.plan .w .what { color: var(--secondary-text-color); }
   .ev .c, .ev .b { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
+  .ev .was { white-space: nowrap; } /* "Was High for 12 min" never breaks */
   .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
   .empty { padding: 16px; margin: 0; color: var(--secondary-text-color); }
 `;
@@ -541,7 +646,11 @@ export function renderRow(i: Item, m: Meta, withRoom = true): string {
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
-  const spoken = [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
+  // "Was High for 12 min" leads the secondary line (durations line up at the left edge), then the cause; it never breaks
+  const was = r.was ? wasText(r.was) : "";
+  const why = [r.was ? wasSpoken(r.was) : "", r.cause.text].filter(Boolean).join(", ");
+  const spoken = [place, r.flag, r.what, r.tag, why, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
+  const line = [was ? `<span class="was">${esc(was)}</span>` : "", r.cause.text ? esc(r.cause.text) : ""].filter(Boolean).join(" · ");
   if (r.tone === "plan") {
     // squint test: what didn't happen is an annotation on the timeline, not an event: a small dashed dot and two
     // quiet lines ("Not sent: Turbo [Shadow mode]" · where and why); still in words, details a tap away
@@ -554,7 +663,7 @@ export function renderRow(i: Item, m: Meta, withRoom = true): string {
   }
   const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(
     clock(r.time),
-  )}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${
+  )}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${line ? `<span class="c">${line}</span>` : ""}${
     b ? `<span class="b">${esc(b)}</span>` : ""
   }`;
   const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
@@ -598,15 +707,39 @@ interface Record_ {
   kind: string; // Decided, Command sent, Sent again, Observed, Changed
   text: string;
   note?: string;
+  more?: string[]; // further notes, each on its own line ("Was High for 12 min, since 3:27 PM")
   ok?: boolean;
 }
 
+/** "3:27 PM", or with its day when the stretch began on another day: "yesterday 11:40 PM", "Monday, Nov 30 11:40 PM". */
+function sinceText(start: number, end: number, now: number): string {
+  const sameDay = new Date(start).toDateString() === new Date(end).toDateString();
+  if (sameDay) return clock(start);
+  const d = day(start, now);
+  return `${d === "Today" || d === "Yesterday" ? d.toLowerCase() : d} ${clock(start)}`;
+}
+/** The sheet's notes for a change that ended a stretch: how long, since when, and what briefly interrupted it. */
+function wasNotes(c: Chg | undefined, now: number, named?: Was): string[] {
+  const w = named ?? previousState(c);
+  if (!w) return [];
+  return [
+    `${wasText(w)}, since ${sinceText(w.start, w.end, now)}`,
+    ...w.breaks.map((b) =>
+      b.state === "Offline"
+        ? `Includes ${duration(b.until - b.at)} offline, ${clock(b.at)} to ${clock(b.until)}`
+        : `Winix briefly reported ${stateName(b.state, c!.from)} at ${clock(b.at)}`,
+    ),
+  ];
+}
+
 /** Every record behind one event, in time order: what was decided, sent, observed, and what confirmed it. */
-export function eventRecords(i: Item, windowMs = 360_000): Record_[] {
+export function eventRecords(i: Item, windowMs = 360_000, now = Date.now()): Record_[] {
   const ask = (e: Cmd | Plan) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  // how long the state it left had lasted is a note under the change (derived, so never a record of its own)
   if (i.kind === "chg") {
     const c = i.entry;
-    return [{ t: c.time, kind: "Changed", text: c.from ? `${c.from} → ${c.to}` : c.to, note: causeOf(c).text || undefined }];
+    const more = wasNotes(c, now);
+    return [{ t: c.time, kind: "Changed", text: c.from ? `${c.from} → ${c.to}` : c.to, note: causeOf(c).text || undefined, ...(more.length ? { more } : {}) }];
   }
   if (i.kind === "obs") {
     const o = i.entry;
@@ -631,6 +764,10 @@ export function eventRecords(i: Item, windowMs = 360_000): Record_[] {
     ...(i.result ? [{ t: i.result.time, kind: "Observed", text: i.result.to, note: "confirmed", ok: true }] : []),
   ];
   out.sort((a, b) => a.t - b.t);
+  const first = i.result ? firstChange(i) : undefined;
+  const more = wasNotes(first, now, i.result ? cmdWas(i.entry, first) : undefined);
+  const at = first ? out.find((x) => x.kind === "Observed" && x.t === first.time) : undefined;
+  if (at && more.length) at.more = more;
   if (i.status === "waiting") out.push({ t: i.entry.time + windowMs, kind: "Waiting", text: "for Winix to report the new state (about every 5 min)" });
   if (i.status === "not-applied") out.push({ t: i.entry.time + windowMs, kind: "Not applied", text: "no matching state seen within 6 min" });
   return out;
@@ -648,6 +785,7 @@ export const eventSheetCss = `
   .rec .rx { grid-column: 2; font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
   .rec .rn { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
   .rec .ok .rn { color: var(--primary-text-color); font-weight: 600; }
+  .rec .rn.x, .rec .ok .rn.x { color: var(--secondary-text-color); font-weight: 400; } /* derived notes: "Was High for 12 min, since …" */
   .shsub { margin: 0; padding: 8px 0 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
 `;
 
@@ -656,10 +794,10 @@ export function renderEventSheet(i: Item, m: Meta, now: number): string {
   const r = describe(i);
   const title = [r.flag ? `${r.flag}: ${r.what}` : r.what, r.note].filter(Boolean).join(" · ");
   const sub = [placeOf(metaFor(i, m)), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
-  const recs = eventRecords(i)
+  const recs = eventRecords(i, undefined, now)
     .map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${
       x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""
-    }</li>`)
+    }${(x.more ?? []).map((n) => `<span class="rn x">${esc(n)}</span>`).join("")}</li>`)
     .join("");
   return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(
     sub,

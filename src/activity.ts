@@ -1,6 +1,6 @@
 // mode: log — one house-wide activity log with search and two labelled menus (Room, Show). Filters live in the URL
 // (?room=living-room&show=problems&q=turbo), so other cards can link to the log already filtered.
-import { type Item, type MetaOf, describe, historyCss, isProblem, metaFor, renderRows } from "./history";
+import { type Item, type MetaOf, describe, historyCss, isProblem, metaFor, renderRows, wasText } from "./history";
 import { esc } from "./util";
 
 
@@ -51,7 +51,7 @@ export function matches(i: Item, f: Filter, metaOf: MetaOf): boolean {
   if (f.show === "commands" && i.kind !== "cmd") return false;
   if (f.show === "plans" && i.kind !== "plan") return false;
   if (f.q) {
-    const hay = [m.room, m.device, m.type, r.flag, r.what, r.cause.text, r.by, r.note].join(" ").toLowerCase();
+    const hay = [m.room, m.device, m.type, r.flag, r.what, r.cause.text, r.was ? wasText(r.was) : "", r.by, r.note].join(" ").toLowerCase();
     if (!f.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
   }
   return true;

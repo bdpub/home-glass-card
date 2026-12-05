@@ -1,6 +1,29 @@
 // src/util.ts
 var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 var clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function duration(ms) {
+  const m = Math.floor(ms / 60000);
+  if (m < 1)
+    return "under a minute";
+  if (m < 60)
+    return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h >= 48)
+    return h % 24 ? `${Math.floor(h / 24)} days ${h % 24} h` : `${Math.floor(h / 24)} days`;
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
+function durationSpoken(ms) {
+  const n = (x, w) => `${x} ${w}${x === 1 ? "" : "s"}`;
+  const m = Math.floor(ms / 60000);
+  if (m < 1)
+    return "under a minute";
+  if (m < 60)
+    return n(m, "minute");
+  const h = Math.floor(m / 60);
+  if (h >= 48)
+    return [n(Math.floor(h / 24), "day"), h % 24 ? n(h % 24, "hour") : ""].filter(Boolean).join(" ");
+  return [n(h, "hour"), m % 60 ? n(m % 60, "minute") : ""].filter(Boolean).join(" ");
+}
 
 // src/air-change.ts
 var READINGS = {
@@ -78,13 +101,7 @@ function obsLine(from, to, unit, since, also) {
   const span = `${whole(from)} → ${withUnit(to, unit)}`;
   return [since !== undefined ? `${span} since ${clock(since)}` : span, also.length ? `also in ${andList(also)}` : ""].filter(Boolean).join(", ");
 }
-function lasted(ms) {
-  const m = Math.max(1, Math.round(ms / 60000));
-  if (m < 60)
-    return `${m} min`;
-  const h = Math.floor(m / 60);
-  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
-}
+var lasted = duration;
 function downLine(from, to, unit, since, end) {
   const span = `${whole(from)} → ${withUnit(to, unit)}`;
   return since !== undefined && end >= since ? `${span} · lasted ${lasted(end - since)}` : span;
@@ -656,7 +673,31 @@ function releaseTabs(el) {
 }
 
 // src/history.ts
-function parseEntries(rows, source) {
+var BLIP_MS = 60000;
+var RESTORE_MS = 15 * 60000;
+function stretches(out, windowStart) {
+  let cur;
+  let before;
+  for (const e of out) {
+    if (e.kind !== "chg")
+      continue;
+    if (cur && cur.state === e.from && cur.start !== undefined)
+      e.stretch = { start: cur.start, breaks: cur.breaks };
+    const gap = before ? e.time - before.leftAt : Infinity;
+    const resumes = !!before && before.left.to === e.from && e.to === before.state && (gap <= BLIP_MS || e.from === "Offline" && gap <= RESTORE_MS);
+    const left = cur;
+    if (resumes) {
+      before.left.blip = "out";
+      e.blip = "back";
+      cur = { state: e.to, start: before.start, breaks: [...before.breaks, { state: e.from, at: before.leftAt, until: e.time }] };
+    } else {
+      const dated = windowStart === undefined || e.time > windowStart + 1000;
+      cur = { state: e.to, start: dated ? e.time : undefined, breaks: [] };
+    }
+    before = left ? { ...left, leftAt: e.time, left: e } : undefined;
+  }
+}
+function parseEntries(rows, source, opts = {}) {
   const out = [];
   for (const r of rows) {
     const time = (r.lc ?? r.lu ?? 0) * 1000;
@@ -691,7 +732,10 @@ function parseEntries(rows, source) {
       out.push({ kind: "obs", time, what: str("what"), dir: str("dir") === "down" ? "down" : "up", from: v.from, to: v.to, since, end, also, source });
     }
   }
-  return out.sort((a, b) => a.time - b.time);
+  out.sort((a, b) => a.time - b.time);
+  if (opts.durations)
+    stretches(out, opts.windowStart);
+  return out;
 }
 function fulfils(e, to) {
   const w = askText(e).toLowerCase();
@@ -893,13 +937,54 @@ function reasonText(e) {
     if (typeof d.lim !== "number")
       return head;
     const ref = typeof d.ref === "string" ? `${REF[d.ref] ?? d.ref} ` : "";
-    return `${head} ${d.op === "lt" ? "<" : "≥"} ${ref}${d.lim}`;
+    return `${head} ${`${d.op === "lt" ? "<" : "≥"} ${ref}${d.lim}`.replace(/ /g, " ")}`;
   }
   return cap(e.why);
 }
 function byText(e) {
   const mode = e.d?.mode === "shadow" ? ", shadow mode" : "";
   return (BY[e.by] ?? e.by) + mode;
+}
+function stateName(from, to) {
+  const a = parseActivity(from);
+  const b = parseActivity(to);
+  if (!a)
+    return from.replace(/ · /g, ", ");
+  const whole = `${a.mode}, ${a.speed}`;
+  if (!b)
+    return whole;
+  const mode = a.mode !== b.mode;
+  const speed = a.speed !== b.speed;
+  if (mode && speed)
+    return whole;
+  if (mode)
+    return a.mode;
+  if (speed)
+    return a.speed.replace(/ speed$/, "");
+  return a.pw !== b.pw ? `PlasmaWave ${a.pw ? "on" : "off"}` : whole;
+}
+function previousState(c) {
+  const s = c?.stretch;
+  if (!c || !s || c.blip === "out" || c.time - s.start < 60000)
+    return;
+  return { name: stateName(c.from, c.to), start: s.start, end: c.time, breaks: s.breaks };
+}
+var wasText = (w) => `Was ${w.name} for ${duration(w.end - w.start)}`;
+var wasSpoken = (w) => `Was ${w.name} for ${durationSpoken(w.end - w.start)}`;
+var firstChange = (i) => [...i.between, ...i.result ? [i.result] : []].find((c) => !c.blip);
+function cmdWas(e, c) {
+  const w = previousState(c);
+  const a = c ? parseActivity(c.from) : undefined;
+  if (!w || !a)
+    return w;
+  const ask = askText(e).toLowerCase();
+  if (ask.endsWith("auto"))
+    return { ...w, name: a.mode };
+  if (ask.includes("plasmawave off"))
+    return { ...w, name: `PlasmaWave ${a.pw ? "on" : "off"}` };
+  if (["sleep", "low", "medium", "high", "turbo"].some((x) => ask.split(/[^a-z]+/).includes(x)))
+    return { ...w, name: a.speed.replace(/ speed$/, "") };
+  return w;
 }
 var obsWhat = (o) => o.dir === "down" ? backDown(readingLabel(o.what)) : rose(readingLabel(o.what));
 var obsDetail = (o) => o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
@@ -915,7 +1000,7 @@ function describe(i) {
   }
   if (i.kind === "chg") {
     const c = i.entry;
-    return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", time: c.time, source: c.source };
+    return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", was: previousState(c), time: c.time, source: c.source };
   }
   const c = i.entry;
   const cause = { kind: "automation", label: "Automation", text: reasonText(c) };
@@ -923,7 +1008,7 @@ function describe(i) {
   const by = byText(c);
   if (i.result) {
     const s = Math.round((i.result.time - c.time) / 1000);
-    return { tone: "normal", flag: "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", time: i.result.time, source: c.source };
+    return { tone: "normal", flag: "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", was: cmdWas(c, firstChange(i)), time: i.result.time, source: c.source };
   }
   return i.status === "waiting" ? { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source } : { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
 }
@@ -1017,6 +1102,7 @@ var historyCss = `
   .ev .w .what { font-weight: 400; } /* one bold line per row: the device; the change reads as its state */
   .ev.plan .w .what { color: var(--secondary-text-color); }
   .ev .c, .ev .b { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
+  .ev .was { white-space: nowrap; } /* "Was High for 12 min" never breaks */
   .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
   .empty { padding: 16px; margin: 0; color: var(--secondary-text-color); }
 `;
@@ -1061,14 +1147,17 @@ function renderRow(i, m, withRoom = true) {
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
-  const spoken = [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
+  const was = r.was ? wasText(r.was) : "";
+  const why = [r.was ? wasSpoken(r.was) : "", r.cause.text].filter(Boolean).join(", ");
+  const spoken = [place, r.flag, r.what, r.tag, why, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
+  const line = [was ? `<span class="was">${esc(was)}</span>` : "", r.cause.text ? esc(r.cause.text) : ""].filter(Boolean).join(" · ");
   if (r.tone === "plan") {
     const tag = r.tag ? ` <span class="pill">${esc(r.tag)}</span>` : "";
     const sub = [place, r.cause.text].filter(Boolean).join(" · ");
     const lead = r.tag ? "" : flagHtml(r);
     return `<li class="ev plan note"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w">${lead}<span class="what">${esc(r.what)}</span>${tag}</span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${esc(sub)}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
   }
-  const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(clock(r.time))}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${b ? `<span class="b">${esc(b)}</span>` : ""}`;
+  const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(clock(r.time))}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${line ? `<span class="c">${line}</span>` : ""}${b ? `<span class="b">${esc(b)}</span>` : ""}`;
   const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
   return `<li class="ev ${r.tone}">${row}</li>`;
 }
@@ -1096,11 +1185,28 @@ function renderHistoryList(items, now, title, metaOf = noMeta) {
   return renderRows(items, now, metaOf, title);
 }
 var clockS = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
-function eventRecords(i, windowMs = 360000) {
+function sinceText(start, end, now) {
+  const sameDay = new Date(start).toDateString() === new Date(end).toDateString();
+  if (sameDay)
+    return clock(start);
+  const d = day(start, now);
+  return `${d === "Today" || d === "Yesterday" ? d.toLowerCase() : d} ${clock(start)}`;
+}
+function wasNotes(c, now, named) {
+  const w = named ?? previousState(c);
+  if (!w)
+    return [];
+  return [
+    `${wasText(w)}, since ${sinceText(w.start, w.end, now)}`,
+    ...w.breaks.map((b) => b.state === "Offline" ? `Includes ${duration(b.until - b.at)} offline, ${clock(b.at)} to ${clock(b.until)}` : `Winix briefly reported ${stateName(b.state, c.from)} at ${clock(b.at)}`)
+  ];
+}
+function eventRecords(i, windowMs = 360000, now = Date.now()) {
   const ask = (e) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
   if (i.kind === "chg") {
     const c = i.entry;
-    return [{ t: c.time, kind: "Changed", text: c.from ? `${c.from} → ${c.to}` : c.to, note: causeOf(c).text || undefined }];
+    const more = wasNotes(c, now);
+    return [{ t: c.time, kind: "Changed", text: c.from ? `${c.from} → ${c.to}` : c.to, note: causeOf(c).text || undefined, ...more.length ? { more } : {} }];
   }
   if (i.kind === "obs") {
     const o = i.entry;
@@ -1125,6 +1231,11 @@ function eventRecords(i, windowMs = 360000) {
     ...i.result ? [{ t: i.result.time, kind: "Observed", text: i.result.to, note: "confirmed", ok: true }] : []
   ];
   out.sort((a, b) => a.t - b.t);
+  const first = i.result ? firstChange(i) : undefined;
+  const more = wasNotes(first, now, i.result ? cmdWas(i.entry, first) : undefined);
+  const at = first ? out.find((x) => x.kind === "Observed" && x.t === first.time) : undefined;
+  if (at && more.length)
+    at.more = more;
   if (i.status === "waiting")
     out.push({ t: i.entry.time + windowMs, kind: "Waiting", text: "for Winix to report the new state (about every 5 min)" });
   if (i.status === "not-applied")
@@ -1143,13 +1254,14 @@ var eventSheetCss = `
   .rec .rx { grid-column: 2; font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
   .rec .rn { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
   .rec .ok .rn { color: var(--primary-text-color); font-weight: 600; }
+  .rec .rn.x, .rec .ok .rn.x { color: var(--secondary-text-color); font-weight: 400; } /* derived notes: "Was High for 12 min, since …" */
   .shsub { margin: 0; padding: 8px 0 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
 `;
 function renderEventSheet(i, m, now) {
   const r = describe(i);
   const title = [r.flag ? `${r.flag}: ${r.what}` : r.what, r.note].filter(Boolean).join(" · ");
   const sub = [placeOf(metaFor(i, m)), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
-  const recs = eventRecords(i).map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""}</li>`).join("");
+  const recs = eventRecords(i, undefined, now).map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""}${(x.more ?? []).map((n) => `<span class="rn x">${esc(n)}</span>`).join("")}</li>`).join("");
   return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(sub)}</p><ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
 }
 
@@ -1199,7 +1311,7 @@ function matches(i, f, metaOf) {
   if (f.show === "plans" && i.kind !== "plan")
     return false;
   if (f.q) {
-    const hay = [m.room, m.device, m.type, r.flag, r.what, r.cause.text, r.by, r.note].join(" ").toLowerCase();
+    const hay = [m.room, m.device, m.type, r.flag, r.what, r.cause.text, r.was ? wasText(r.was) : "", r.by, r.note].join(" ").toLowerCase();
     if (!f.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w)))
       return false;
   }
@@ -1439,6 +1551,7 @@ class HomeGlassCard extends HTMLElement {
     this.hiding = !!want;
   }
   hist = {};
+  histStart;
   statusState;
   histState = [];
   logsOf() {
@@ -1450,7 +1563,10 @@ class HomeGlassCard extends HTMLElement {
   historyItems() {
     const c = this.config;
     const multi = c.layout === "home" || !!c.logs?.length;
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined)), Date.now());
+    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined, {
+      durations: (l.type ?? "purifier") === "purifier",
+      windowStart: this.histStart
+    })), Date.now());
   }
   metaOf() {
     const by = new Map(this.logsOf().map((l) => [l.entity, { room: l.room ?? l.label ?? "", device: l.device ?? "", type: l.type ?? "", entity: l.target }]));
@@ -1486,7 +1602,8 @@ class HomeGlassCard extends HTMLElement {
     if (!h?.callWS)
       return;
     const ids = this.logsOf().map((l) => l.entity);
-    const start = new Date(Date.now() - (c.hours ?? 240) * 3600000).toISOString();
+    const startMs = Date.now() - (c.hours ?? 240) * 3600000;
+    const start = new Date(startMs).toISOString();
     try {
       const r = await h.callWS({
         type: "history/history_during_period",
@@ -1497,6 +1614,7 @@ class HomeGlassCard extends HTMLElement {
         minimal_response: false,
         no_attributes: true
       });
+      this.histStart = startMs;
       this.hist = Object.fromEntries(ids.map((id) => [id, r[id] ?? []]));
     } catch {
       this.hist = {};
