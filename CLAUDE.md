@@ -8,7 +8,7 @@ dist/home-glass-card.js --prerelease`; the official `vX.Y.Z` when the owner says
 ## Design principles
 Shared by all of the owner's projects; one source, imported here (read before any UI change):
 
-@~/src/home-assistant/docs/design-principles.md
+@../home-assistant/docs/design-principles.md
 
 ## Render before you build
 For any UI change: wireframes → specialist review → **rendered mockups to the owner** → build → screenshot check →
