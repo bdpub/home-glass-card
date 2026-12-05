@@ -8,7 +8,7 @@ dist/home-glass-card.js --prerelease`; the official `vX.Y.Z` when the owner says
 ## Design principles
 Shared by all of the owner's projects; one source, imported here (read before any UI change):
 
-@~/src/home-assistant/docs/design-principles.md
+@../home-assistant/docs/design-principles.md
 
 ## How to check a UI change
 1. Render the real build at 390 px in light and dark (a harness page with a fake `hass`; screenshots).
