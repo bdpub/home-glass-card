@@ -1,0 +1,4 @@
+/* Bold change lines */
+/* Example overlay: what changed (the row's main line) in semibold, the place line regular. */
+.ev .w .what { font-weight: 600; }
+.ev .pl { font-weight: 400; }

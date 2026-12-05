@@ -1,0 +1,6 @@
+{
+  "about": "Home with problems and the Limits crossed sheet open.",
+  "extends": "home-problems",
+  "height": 844,
+  "open": "[data-go=\"sheet:limits\"]"
+}
