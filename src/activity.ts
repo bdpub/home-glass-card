@@ -1,6 +1,6 @@
 // mode: log — one house-wide activity log with search and two labelled menus (Room, Show). Filters live in the URL
 // (?room=living-room&show=problems&q=turbo), so other cards can link to the log already filtered.
-import { type Item, type MetaOf, describe, historyCss, isProblem, metaFor, renderRows } from "./history";
+import { type Item, type MetaOf, collapseRuns, describe, historyCss, isProblem, metaFor, renderRows } from "./history";
 import { esc } from "./util";
 
 
@@ -40,6 +40,8 @@ export function filterQuery(f: Filter): string {
 export const isFiltered = (f: Filter) => !!(f.room || f.show !== "all" || f.q);
 
 export function matches(i: Item, f: Filter, metaOf: MetaOf): boolean {
+  // a run shows when any change in it matches (search included), as one row
+  if (i.kind === "run") return i.members.some((c) => matches({ kind: "chg", entry: c }, f, () => metaOf(i)));
   const r = describe(i);
   const m = metaFor(i, metaOf(i)); // an air observation is the room's air (type "air"), not its purifier
   if (f.room && slug(m.room) !== f.room) return false;
@@ -106,7 +108,8 @@ export function renderControls(f: Filter, rooms: string[]): string {
 
 /** The count line ("4 events · Clear filters", only when filtered) and the rows; room left out when one room is picked. */
 export function renderResults(all: Item[], now: number, f: Filter, rooms: string[], metaOf: MetaOf, days = 10): string {
-  const items = all.filter((i) => matches(i, f, metaOf));
+  // runs are found in the whole log first, then filtered as one row each
+  const items = collapseRuns(all, metaOf).filter((i) => matches(i, f, metaOf));
   const filtered = isFiltered(f);
   const res = `<div class="res" role="status"${filtered && items.length ? "" : " hidden"}><span>${items.length} ${items.length === 1 ? "event" : "events"}</span><button data-f="clear">Clear filters</button></div>`;
   if (!items.length) {

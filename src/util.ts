@@ -25,3 +25,9 @@ export function durationSpoken(ms: number): string {
 export const chem = (t: string) => esc(t).replace(/₂/g, `<span class="sub2">2</span>`);
 /** Screen readers get a predictable "CO2". */
 export const spoken = (t: string) => t.replace(/₂/g, "2");
+/** "4:31–4:35 PM" (the period said once), "11:58 AM–12:04 PM". */
+export function clockRange(a: number, b: number): string {
+  const x = clock(a), y = clock(b);
+  const px = x.match(/\s?[AP]M$/i)?.[0], py = y.match(/\s?[AP]M$/i)?.[0];
+  return px && px === py ? `${x.slice(0, -px.length)}–${y}` : `${x}–${y}`;
+}

@@ -63,6 +63,7 @@ export interface LogConfig {
   room?: string;
   device?: string; // shown in rows next to the room, e.g. "Front door" (a room with several lights)
   type?: string; // what kind of device: "light", "purifier" (the Show menu filters on it)
+  monitor?: string; // the room whose air monitor this device follows, when not its own (e.g. a kitchen read from the living room)
 }
 
 export interface ActionConfig {

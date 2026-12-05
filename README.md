@@ -191,6 +191,14 @@ purifier. *Quiet:* Winix Auto's own speed changes, lights, back online, "VOC bac
 happened with its time, then place · cause in secondary text (the cause's source detail, e.g. "Hue app, Apple Home or
 Siri", is in the details sheet). VoiceOver hears every row's full sentence, a level first ("Caution: Air, Bedroom. …").
 
+**Runs** (v0.25.0-beta.2): Winix Auto's own speed changes on one purifier, each within 15 min of the one before and
+all within 60 min on one day, are one quiet row at the newest change: "Low → Medium → High speed / Purifier · Kitchen ·
+Winix Auto (odor) · 2 changes from 4:31 PM" (from 5 speeds on, or ending where it began: "4 speed changes, ended on
+Medium"). A command, a person's change, offline / online, or a Caution / Warning air row for the room whose air the
+purifier follows (`monitor:` on its log, else its own room) ends a run; other rows don't. A flip back within 60 s
+belongs to the run but isn't counted. Search and filters match a run when any of its changes matches. Its sheet lists
+every change ("2 changes by Winix Auto (odor), 4:31–4:35 PM"; flips marked "not counted").
+
 **How long the previous state lasted** (v0.24.0-beta.4, purifier logs only): tapping a change or command row opens its
 details sheet, whose header says it directly under the place line: "Was High for 12 min, since 3:27 PM" ("since
 yesterday 11:40 PM"; VoiceOver: "12 minutes"). Rows stay as they were: what happened and why (owner: the line was

@@ -1,4 +1,4 @@
-import { chem, clock, duration, durationSpoken, esc } from "./util";
+import { chem, clock, clockRange, duration, durationSpoken, esc } from "./util";
 import { backDown, downLine, lasted, obsLine, readingLabel, readingUnit, rose } from "./air-change";
 import { readingLevel } from "./model";
 export { clock };
@@ -54,7 +54,9 @@ export type Item =
   | { kind: "cmd"; entry: Cmd; status: Status; result?: Chg; plans: Plan[]; between: Chg[]; repeats: Cmd[] }
   | { kind: "chg"; entry: Extract<Entry, { kind: "chg" }> }
   | { kind: "plan"; entry: Extract<Entry, { kind: "plan" }> }
-  | { kind: "obs"; entry: Extract<Entry, { kind: "obs" }> };
+  | { kind: "obs"; entry: Extract<Entry, { kind: "obs" }> }
+  // presentation only: a run of Winix Auto changes on one purifier shown as one row (entry: its newest change)
+  | { kind: "run"; entry: Chg; members: Chg[] };
 
 /**
  * How long the state a change left had lasted (presentation, derived from the log's own times; nothing is stored).
@@ -437,6 +439,10 @@ const obsDetail = (o: Obs) =>
   o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
 
 export function describe(i: Item): Row {
+  if (i.kind === "run") {
+    const r = runText(i);
+    return { tone: "normal", flag: "", what: r.what, cause: { ...causeOf(i.entry), text: `${causeOf(i.entry).text} · ${r.count}` }, by: "", note: "", time: i.entry.time, source: i.entry.source };
+  }
   if (i.kind === "obs") {
     // an observation of the air: what happened leads ("VOC rose sharply", "VOC back down"); the numbers and when
     // (or how long it lasted) are the detail line
@@ -501,6 +507,7 @@ export interface Meta {
   device: string; // e.g. "Front door"; "" when there's nothing to add to the room
   type: string; // "light", "purifier", …
   entity?: string; // the device itself: tapping a row opens it
+  monitor?: string; // the room whose air this device follows, when not its own room
 }
 export type MetaOf = (i: Item) => Meta;
 const NO_META: Meta = { room: "", device: "", type: "" };
@@ -687,7 +694,7 @@ export const itemKey = (i: Item) => `${i.entry.source ?? ""}|${i.entry.time}|${i
  */
 export type Tier = "prominent" | "standard" | "quiet";
 export function tierOf(i: Item, m: Meta, r: Row = describe(i)): Tier {
-  if (i.kind === "plan") return "quiet";
+  if (i.kind === "plan" || i.kind === "run") return "quiet";
   if (r.level || r.tone === "alert" || r.tone === "waiting") return "prominent";
   if (i.kind === "obs") return i.entry.dir === "down" ? "quiet" : "standard";
   if (i.kind === "cmd") return "standard";
@@ -696,6 +703,90 @@ export function tierOf(i: Item, m: Meta, r: Row = describe(i)): Tier {
   if (c.to === "Offline") return "prominent";
   if (c.from === "Offline") return "quiet"; // back online: good news
   return causeOf(c).kind === "auto" ? "quiet" : "standard";
+}
+
+// ---- runs: Winix Auto's own speed changes on one purifier, shown as one quiet row (presentation only) ----
+// A run: 2 or more changes of ONE purifier, every one by Winix Auto, each within 15 min of the one before, all within
+// 60 min and on one day. A command, a person's change, offline or online from that purifier ends it, and so does an air
+// rise past a limit (Caution / Warning) in the room whose air the purifier follows: collapsing across it would hide that
+// the purifier answered the rise. Other rows (other devices, air within limits, plans) stay where they are and don't
+// break it. A flip back to the same state within 60 s (Winix's cloud catching up) belongs to the run but isn't a step.
+// The run sits where its newest change was. Every change stays in the log and in the run's sheet.
+const RUN_GAP = 15 * 60_000;
+const RUN_SPAN = 60 * 60_000;
+const FLIP = 60_000;
+
+const isAuto = (c: Chg) => causeOf(c).kind === "auto";
+/** The changes that are steps (a flip out and back within 60 s is not), oldest first. */
+export function runSteps(members: Chg[]): Chg[] {
+  return members.filter((c, k) => {
+    const next = members[k + 1];
+    const prev = members[k - 1];
+    const out = !!next && next.to === c.from && next.time - c.time <= FLIP;
+    const back = !!prev && prev.from === c.to && c.time - prev.time <= FLIP;
+    return !out && !back;
+  });
+}
+const speedOf = (state: string) => parseActivity(state)?.speed.replace(/ speed$/, "") ?? state;
+/**
+ * A run's words: the speed path ("Low → Medium → High speed"), or from 5 speeds on, or when it ends where it began,
+ * "4 speed changes, ended on Medium"; and the count ("2 changes from 4:31 PM").
+ */
+export function runText(i: Extract<Item, { kind: "run" }>): { what: string; count: string; steps: Chg[] } {
+  const steps = runSteps(i.members);
+  const path = [speedOf(steps[0]!.from), ...steps.map((c) => speedOf(c.to))];
+  const last = path[path.length - 1]!;
+  const what = path.length >= 5 || path[0] === last ? `${steps.length} speed changes, ended on ${last}` : `${path.join(" → ")} speed`;
+  const n = steps.length;
+  return { what, count: `${n} ${n === 1 ? "change" : "changes"} from ${clock(i.members[0]!.time)}`, steps };
+}
+
+/** Items (newest first) with each purifier's Winix Auto runs collapsed into one run item each. */
+export function collapseRuns(items: Item[], metaOf: MetaOf): Item[] {
+  const runs: Chg[][] = [];
+  const open = new Map<string, Chg[]>(); // per purifier log: the run being built
+  const close = (src: string) => {
+    const m = open.get(src);
+    if (m && m.length >= 2 && runSteps(m).length >= 1) runs.push(m);
+    open.delete(src);
+  };
+  const purifiers = new Map<string, string>(); // log → the room whose air it follows
+  for (const i of items) {
+    const m = metaOf(i);
+    if (m.type === "purifier") purifiers.set(i.entry.source ?? "", m.monitor || m.room);
+  }
+  for (const i of [...items].reverse()) {
+    const src = i.entry.source ?? "";
+    if (i.kind === "obs") {
+      // an air rise past a limit ends the runs of every purifier following that room's air
+      if (describe(i).level) for (const [p, room] of purifiers) if (room === metaOf(i).room) close(p);
+      continue;
+    }
+    if (!purifiers.has(src) || i.kind === "plan") continue;
+    if (i.kind !== "chg" || !isAuto(i.entry)) {
+      close(src); // a command, a person's change, offline / online
+      continue;
+    }
+    const c = i.entry;
+    const cur = open.get(src);
+    const first = cur?.[0];
+    const prev = cur?.[cur.length - 1];
+    if (!cur || !prev || !first || c.time - prev.time > RUN_GAP || c.time - first.time > RUN_SPAN || new Date(c.time).toDateString() !== new Date(first.time).toDateString()) {
+      close(src);
+      open.set(src, [c]);
+    } else cur.push(c);
+  }
+  for (const src of [...open.keys()]) close(src);
+  if (!runs.length) return items;
+  const runOf = new Map<Chg, Chg[]>();
+  for (const r of runs) for (const c of r) runOf.set(c, r);
+  const out: Item[] = [];
+  for (const i of items) {
+    const r = i.kind === "chg" ? runOf.get(i.entry) : undefined;
+    if (!r) out.push(i);
+    else if (i.entry === r[r.length - 1]) out.push({ kind: "run", entry: i.entry, members: r }); // at its newest change
+  }
+  return out;
 }
 
 /** A quiet row's detail: the cause without its source detail ("Scene Read", not "… · Hue app, Apple Home or Siri"); the sheet keeps it. */
@@ -810,6 +901,12 @@ function eventWas(i: Item): { w: Was; c: Chg } | undefined {
  * full words for VoiceOver. Undefined when there's no duration.
  */
 export function sheetWas(i: Item, now: number): { text: string; spoken: string } | undefined {
+  if (i.kind === "run") {
+    // a run's summary: "2 changes by Winix Auto (odor), 4:31–4:35 PM"
+    const n = runSteps(i.members).length;
+    const text = `${n} ${n === 1 ? "change" : "changes"} by ${causeOf(i.entry).text}, ${clockRange(i.members[0]!.time, i.entry.time)}`;
+    return { text, spoken: text.replace("–", " to ") };
+  }
   const x = eventWas(i);
   if (!x) return undefined;
   const since = sinceText(x.w.start, x.w.end, now);
@@ -831,6 +928,19 @@ function wasNotes(c: Chg | undefined, now: number, named?: Was): string[] {
 /** Every record behind one event, in time order: what was decided, sent, observed, and what confirmed it. */
 export function eventRecords(i: Item, windowMs = 360_000, now = Date.now()): Record_[] {
   const ask = (e: Cmd | Plan) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  if (i.kind === "run") {
+    // every change in the run; a flip out and back isn't counted, and says so
+    const steps = new Set(runSteps(i.members));
+    return i.members.map((c, k) => {
+      const next = i.members[k + 1];
+      const note = steps.has(c)
+        ? causeOf(c).text || undefined
+        : next && next.to === c.from && next.time - c.time <= 60_000
+          ? `Winix briefly reported ${speedOf(c.to)}, not counted`
+          : `Back ${Math.round((c.time - i.members[k - 1]!.time) / 1000)} s later, not counted`;
+      return { t: c.time, kind: "Changed", text: `${c.from} → ${c.to}`, note };
+    });
+  }
   // what briefly interrupted the state it left is a note under the change (derived, so never a record of its own)
   if (i.kind === "chg") {
     const c = i.entry;

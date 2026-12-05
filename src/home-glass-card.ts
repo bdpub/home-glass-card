@@ -4,7 +4,7 @@
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
 import { chem, homeCss, renderHome, renderSheet, spoken } from "./home-layout";
 import { hideTabs, navCss, releaseTabs, renderNav } from "./nav";
-import { type Item, type Meta, type MetaOf, type RawState, type StatusText, eventSheetCss, historyCss, itemKey, openProblem, pairEntries, parseEntries, renderEventSheet, renderHistoryButton, renderHistoryList, setMe } from "./history";
+import { type Item, type Meta, type MetaOf, type RawState, type StatusText, collapseRuns, eventSheetCss, historyCss, itemKey, openProblem, pairEntries, parseEntries, renderEventSheet, renderHistoryButton, renderHistoryList, setMe } from "./history";
 import { sheetCss } from "./sheet";
 import { type Filter, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
@@ -135,7 +135,8 @@ class HomeGlassCard extends HTMLElement {
       } else if (kind === "event") {
         // an Activity row: every record behind that event, read-only
         const d = this.root.querySelector<HTMLDialogElement>("dialog.sheet");
-        const item = this.historyItems().find((i) => itemKey(i) === arg);
+        const all = this.historyItems();
+        const item = [...collapseRuns(all, this.metaOf()), ...all].find((i) => itemKey(i) === arg); // a run row, or any event
         if (!d || !item) return;
         this.opener = (e.target as HTMLElement).closest<HTMLElement>("[data-go]") ?? undefined;
         d.innerHTML = renderEventSheet(item, this.metaOf()(item), Date.now());
@@ -248,7 +249,7 @@ class HomeGlassCard extends HTMLElement {
   }
   /** Room / device / type / device entity of an item, from the config of the log it came from. */
   private metaOf(): MetaOf {
-    const by = new Map<string, Meta>(this.logsOf().map((l) => [l.entity, { room: l.room ?? l.label ?? "", device: l.device ?? "", type: l.type ?? "", entity: l.target }]));
+    const by = new Map<string, Meta>(this.logsOf().map((l) => [l.entity, { room: l.room ?? l.label ?? "", device: l.device ?? "", type: l.type ?? "", entity: l.target, monitor: l.monitor }]));
     const none: Meta = { room: "", device: "", type: "" };
     return (i: Item) => by.get(i.entry.source ?? "") ?? none;
   }
