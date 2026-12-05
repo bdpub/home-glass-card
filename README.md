@@ -269,9 +269,9 @@ Design: C1 "raised panel" wireframe (4/8/12/16/24 spacing, 4 px baseline, sizes 
 
 ## Mockups
 
-Rendered with [ha-mockup](https://github.com/bdpub/ha-mockup) (a dev dependency, pinned to `v0.1.0`): the real
+Rendered with [ha-mockup](https://github.com/bdpub/ha-mockup) (a dev dependency, pinned to `v0.1.1`): the real
 build, a fake `hass` per scenario, light and dark × design variants side by side at 390 px, 2×, in one PNG.
-This repo keeps only its own parts: `mockup.config.json`, the scenarios (`mock/scenarios/`, made-up rooms and
+This repo keeps only its own parts: `mock/mockup.config.json`, the scenarios (`mock/scenarios/`, made-up rooms and
 readings only), the variants (`mock/variants/`), and a hook for the Home scenarios' `rooms` shorthand
 (`mock/hooks/rooms.js`). Scenario and variant formats, the MCP server and the security model: ha-mockup's README.
 
