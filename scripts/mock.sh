@@ -16,7 +16,8 @@ fi
 cleanup() {
   trap - EXIT INT TERM HUP
   if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
-  "$bun" "$repo/mock/mock.ts" --teardown >/dev/null 2>&1 || "$bun" "$repo/mock/mock.ts" --teardown >&2
+  # --stale: only what a dead driver left, never another render still running
+  "$bun" "$repo/mock/mock.ts" --teardown --stale >/dev/null 2>&1 || "$bun" "$repo/mock/mock.ts" --teardown --stale >&2
 }
 on_signal() { cleanup; exit 130; }
 trap cleanup EXIT

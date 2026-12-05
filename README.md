@@ -266,3 +266,56 @@ bun run build        # → dist/home-glass-card.js (no dependencies)
 
 The card redraws only when one of its own entities (or light/dark mode) changes.
 Design: C1 "raised panel" wireframe (4/8/12/16/24 spacing, 4 px baseline, sizes capped to the well width).
+
+## Mockups
+
+`scripts/mock.sh` renders the real build for a scenario under one or more design variants, light and dark side by
+side, at 390 px and 2× (one PNG "sheet"). There is no server: the sheet is a local page of iframes opened over
+`file://` by one headless Chrome call that exits.
+
+```sh
+scripts/mock.sh activity --variants today,quiet-routine,bold-changes   # → mock/out/activity-today-quiet-routine-bold-changes.png
+scripts/mock.sh home                                                   # today's build, light and dark
+scripts/mock.sh home-problems --variants today,max-2 --cells           # + one PNG per cell
+scripts/mock.sh mine --fixtures ~/private/mock                         # fixtures kept outside this public repo
+scripts/mock.sh --list                                                 # scenarios and variants
+scripts/mock.sh --teardown                                             # kill anything a previous run left, verify
+```
+
+Options: `--variants a,b,c` (default `today`, the build as is), `--themes light,dark`, `--fixtures DIR` (looked in
+first for `<scenario>.json` and `DIR/variants/`), `--out DIR` (default `mock/out`, not committed), `--cells`,
+`--height PX`, `--no-build` (use `dist/` as it is; otherwise `bun run build` first), `--keep` (keep the generated
+page to open in a browser), `--timeout S` (default 60). `CHROME` picks the browser.
+
+**Scenarios** (`mock/scenarios/<name>.json`) are data for the harness (`mock/harness.html`), which gives the card a
+fake `hass` (states, user, `formatEntityState`, history via `callWS`, the forecast subscription, light/dark) and a
+frozen clock:
+
+| Key | Meaning |
+| --- | --- |
+| `title`, `height` | the top bar's title; the phone's height in CSS px (default 844) |
+| `now` | the frozen clock, local time (`"2026-12-02T17:20"`) |
+| `config` | the card's config |
+| `states` | `{entity: value}`; a value is `690`, `"on"` or `{state, unit, attributes}` |
+| `rooms` | Home shorthand: `[{name, temperature, humidity, co2, pm25, voc, purifier, filter_life, change: [...]}]` → entities and `config.rooms` |
+| `logs` | `{input_text.x_log: [entry, …]}`: each entry as written to the log (with `at`) → the helper's history and state |
+| `forecast`, `user` | today's `{temperature, templow}`; the signed-in name |
+| `open` | a selector clicked after the render (opens a sheet) |
+| `extends` | a base scenario; keys replace its keys, `config` is merged key by key |
+
+Times anywhere in a scenario: `"@14:07"` / `"@14:07:03"` (epoch seconds on the scenario's day), `"@-1d 22:40"` (the
+day before), `"@iso 11:18"` (an ISO string). Scenarios here use made-up rooms and readings only (public repo); real
+ones go in a private folder passed with `--fixtures`.
+
+**Variants** (`mock/variants/`) change the look without changing card code: `<name>.css` is adopted by the card's
+shadow root (its first comment line is the caption), `<name>.json` gives `{label, config, flags, css}` (`config` is
+merged into the card's config; `flags` become `data-*` attributes on the card, for `:host([data-x])` rules), and
+`<name>.js` runs once after the render with `root` (the shadow root), `card` and `flags`.
+
+**Nothing left running.** Each Chrome gets its own temporary profile and process group, runs in the foreground with a
+timeout, and is killed with its whole group when the render ends, fails or is interrupted (the script's trap covers a
+crashed driver too). Every render ends with a `ps`/`lsof` check that no Chrome of the tool and no listening port is
+left, and fails if one is; `--teardown` kills what a previous run left (recorded in a PID file) and runs the same
+check. The tool itself is tested in Docker (Chromium): `scripts/test-mock.sh` renders a sheet, checks its size and
+that overlays apply, and checks nothing is left after a render, an interrupt and a killed driver (`--local` runs it
+with this Mac's Chrome).

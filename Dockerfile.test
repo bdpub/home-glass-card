@@ -1,0 +1,8 @@
+# Test image for the mock tool (scripts/test-mock.sh): Bun, Chromium, and ps/lsof for the teardown checks.
+# Nothing from the repo is baked in; the repo is mounted read-only and copied at run time.
+FROM oven/bun:1.4.5-debian
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium lsof procps fonts-dejavu-core \
+ && rm -rf /var/lib/apt/lists/*
+ENV CHROME=/usr/bin/chromium TZ=UTC
+WORKDIR /work

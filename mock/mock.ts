@@ -24,13 +24,14 @@ options:
   --height PX        cell height (default: the scenario's "height", else 844)
   --no-build         use dist/home-glass-card.js as it is
   --keep             keep the generated sheet page (open it in a browser to inspect)
-  --timeout S        kill Chrome after S seconds (default 60)`;
+  --timeout S        kill Chrome after S seconds (default 60)
+environment: CHROME (browser path), MOCK_CHROME_FLAGS (extra Chrome flags, space-separated)`;
 
 interface Args { scenario?: string; variants: string[]; themes: string[]; fixtures?: string; out: string; cells: boolean; height?: number;
-  build: boolean; keep: boolean; timeout: number; teardown: boolean; list: boolean }
+  build: boolean; keep: boolean; timeout: number; teardown: boolean; stale: boolean; list: boolean }
 
 function parse(argv: string[]): Args {
-  const a: Args = { variants: ["today"], themes: ["light", "dark"], out: join(MOCK, "out"), cells: false, build: true, keep: false, timeout: 60, teardown: false, list: false };
+  const a: Args = { variants: ["today"], themes: ["light", "dark"], out: join(MOCK, "out"), cells: false, build: true, keep: false, timeout: 60, teardown: false, stale: false, list: false };
   const val = (i: number) => {
     if (argv[i + 1] === undefined || argv[i + 1].startsWith("--")) die(`${argv[i]} needs a value\n\n${USAGE}`);
     return argv[i + 1];
@@ -47,6 +48,7 @@ function parse(argv: string[]): Args {
     else if (x === "--no-build") a.build = false;
     else if (x === "--keep") a.keep = true;
     else if (x === "--teardown") a.teardown = true;
+    else if (x === "--stale") a.stale = true;
     else if (x === "--list") a.list = true;
     else if (x === "-h" || x === "--help") { console.log(USAGE); process.exit(0); }
     else if (x.startsWith("--")) die(`unknown option ${x}\n\n${USAGE}`);
@@ -191,7 +193,7 @@ async function screenshot(url: string, out: string, width: number, height: numbe
     `--force-device-scale-factor=${SCALE}`, "--hide-scrollbars", "--allow-file-access-from-files", "--virtual-time-budget=3000",
     "--lang=en-US", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync",
     "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-breakpad",
-    "--disable-crash-reporter", "--use-mock-keychain", "--password-store=basic", "--mute-audio",
+    "--disable-crash-reporter", "--use-mock-keychain", "--password-store=basic", "--mute-audio", ...(process.env.MOCK_CHROME_FLAGS ? process.env.MOCK_CHROME_FLAGS.split(" ") : []),
     ...(process.getuid?.() === 0 || existsSync("/.dockerenv") ? ["--no-sandbox", "--disable-dev-shm-usage"] : []),
     url,
   ];
@@ -219,7 +221,7 @@ async function screenshot(url: string, out: string, width: number, height: numbe
 async function main() {
   const a = parse(process.argv.slice(2));
   if (a.teardown) {
-    const c = await teardown();
+    const c = await teardown(a.stale);
     console.log(c.lines.join("\n"));
     process.exit(c.ok ? 0 : 1);
   }
