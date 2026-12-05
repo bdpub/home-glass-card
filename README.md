@@ -269,7 +269,7 @@ Design: C1 "raised panel" wireframe (4/8/12/16/24 spacing, 4 px baseline, sizes 
 
 ## Mockups
 
-Rendered with [ha-mockup](https://github.com/bdpub/ha-mockup) (a dev dependency, pinned to `v0.1.1`): the real
+Rendered with [ha-mockup](https://github.com/bdpub/ha-mockup) (a dev dependency, pinned to `v0.1.2`): the real
 build, a fake `hass` per scenario, light and dark × design variants side by side at 390 px, 2×, in one PNG.
 This repo keeps only its own parts: `mock/mockup.config.json`, the scenarios (`mock/scenarios/`, made-up rooms and
 readings only), the variants (`mock/variants/`), and a hook for the Home scenarios' `rooms` shorthand
@@ -287,4 +287,6 @@ scripts/mock.sh down                                   # (it also stops by itsel
 
 The container has no network and no published port; Chromium serves every page from memory and the only files
 written are the PNGs above (`mock/out/`, not committed). In the container, Inter stands in for Apple's system font.
-Private scenarios with real rooms live outside this public repo: `scripts/mock.sh up --fixtures DIR`.
+Private scenarios with real rooms live outside this public repo, e.g. in a sibling private repo:
+`HA_DEV_ROOT=.. scripts/mock.sh up --fixtures ../private-repo/mock` (ha-mockup reads outside this repo only inside an
+explicitly allowed root).

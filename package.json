@@ -8,6 +8,6 @@
     "test": "bun test"
   },
   "devDependencies": {
-    "ha-mockup": "github:bdpub/ha-mockup#v0.1.1"
+    "ha-mockup": "github:bdpub/ha-mockup#v0.1.2"
   }
 }

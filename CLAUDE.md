@@ -15,7 +15,7 @@ For any UI change: wireframes → specialist review → **rendered mockups to th
 release. Never ASCII sketches for the owner. Mockups are the real build with design variants laid over it, rendered by
 ha-mockup (README "Mockups"; its MCP server `render_mockup` returns the same sheet as an image):
 1. Write each option as a variant (`mock/variants/<name>.css`, `.json` flags or `.js`), and a scenario if none fits
-   (`mock/scenarios/`, made-up names only; real names live outside this repo, `up --fixtures DIR`).
+   (`mock/scenarios/`, made-up names only; real names live outside this repo: `HA_DEV_ROOT=.. scripts/mock.sh up --fixtures ../<private repo>/mock`).
 2. `bun run build`, `scripts/mock.sh up`, then `scripts/mock.sh <scenario> --variants today,a,b` → one sheet, light
    and dark side by side; send that PNG.
 3. When the round ends (approved, rejected or sent back), `scripts/mock.sh down`. Never start a preview server.

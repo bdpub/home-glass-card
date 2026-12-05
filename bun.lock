@@ -5,11 +5,11 @@
     "": {
       "name": "home-glass-card",
       "devDependencies": {
-        "ha-mockup": "github:bdpub/ha-mockup#v0.1.1",
+        "ha-mockup": "github:bdpub/ha-mockup#v0.1.2",
       },
     },
   },
   "packages": {
-    "ha-mockup": ["ha-mockup@github:bdpub/ha-mockup#21b360f", { "bin": { "ha-mockup": "bin/ha-mockup.ts", "ha-mockup-mcp": "bin/ha-mockup-mcp.ts" } }, "bdpub-ha-mockup-21b360f", "sha512-UnsaJLX0XlUZWLKlU29lZO97yyqtfZ4rJ+xgapeyZ0kfUmhhvwXcGNIqIQYUZTVfZq3b/Rz8WNgmYBmo4jJusg=="],
+    "ha-mockup": ["ha-mockup@github:bdpub/ha-mockup#f712bae", { "bin": { "ha-mockup": "bin/ha-mockup.ts", "ha-mockup-mcp": "bin/ha-mockup-mcp.ts" } }, "bdpub-ha-mockup-f712bae", "sha512-0wXXodwM0UUz112aD3u8ZNTc6fsMhjBvkjysRzrW6SAKvzf1kXXanRNfmovMIwcjWJBVvmNcDJ+BzrMJzqhaMg=="],
   }
 }
