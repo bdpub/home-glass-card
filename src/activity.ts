@@ -1,6 +1,6 @@
 // mode: log — one house-wide activity log with search and two labelled menus (Room, Show). Filters live in the URL
 // (?room=living-room&show=problems&q=turbo), so other cards can link to the log already filtered.
-import { type Item, type MetaOf, collapseRuns, describe, historyCss, isProblem, metaFor, renderRows } from "./history";
+import { type Item, type MetaOf, collapseRuns, describe, historyCss, isProblem, isShown, metaFor, renderRows } from "./history";
 import { esc } from "./util";
 
 
@@ -109,7 +109,7 @@ export function renderControls(f: Filter, rooms: string[]): string {
 /** The count line ("4 events · Clear filters", only when filtered) and the rows; room left out when one room is picked. */
 export function renderResults(all: Item[], now: number, f: Filter, rooms: string[], metaOf: MetaOf, days = 10): string {
   // runs are found in the whole log first, then filtered as one row each
-  const items = collapseRuns(all, metaOf).filter((i) => matches(i, f, metaOf));
+  const items = collapseRuns(all, metaOf).filter((i) => isShown(i) && matches(i, f, metaOf));
   const filtered = isFiltered(f);
   const res = `<div class="res" role="status"${filtered && items.length ? "" : " hidden"}><span>${items.length} ${items.length === 1 ? "event" : "events"}</span><button data-f="clear">Clear filters</button></div>`;
   if (!items.length) {

@@ -210,7 +210,7 @@ describe("Activity: the return to normal (dir down, ISA-18.2 style)", () => {
     expect(row(d)).toMatchObject({ flag: "", what: "VOC back down", cause: { text: "485 → 160 · lasted 52 min" } });
     const html = renderRow(d, meta);
     expect(html).toContain('<li class="ev quiet">');
-    expect(html).toContain('<span class="c"><span class="seg">Air · Bedroom</span> · <span class="seg">485 → 160</span> · <span class="seg">lasted 52 min</span></span>');
+    expect(html).toContain('<span class="c"><span class="seg">Air · Bedroom\u00a0·</span> <span class="seg">485 → 160\u00a0·</span> <span class="seg">lasted 52 min</span></span>');
     expect(html).toContain('<span class="w"><span class="what">VOC back down</span></span>');
     expect(html).toContain(`aria-label="Air · Bedroom. VOC back down. 485 to 160 · lasted 52 min. ${t(end)}. Details"`);
   });

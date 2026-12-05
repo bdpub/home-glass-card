@@ -83,6 +83,6 @@ test("lights: Show filters by device type; rows name the device next to the room
   expect(lights.filter((i) => matches(i, parseFilter("?q=front%20door"), meta))).toHaveLength(1);
   const html = renderResults(lights, n, parseFilter(""), ["Hallway", "Living Room"], meta);
   expect(html).toContain('<span class="what">Turned on · 100%</span>');
-  expect(html).toContain('<span class="seg">Front door · Hallway</span>'); // lights are quiet rows: place · cause
-  expect(renderResults(lights, n, parseFilter("?room=hallway"), ["Hallway"], meta)).toContain('<span class="seg">Front door</span>');
+  expect(html).toContain('<span class="seg">Front door · Hallway\u00a0·</span>'); // lights are quiet rows: place · cause (the separator ends the part)
+  expect(renderResults(lights, n, parseFilter("?room=hallway"), ["Hallway"], meta)).toContain('<span class="seg">Front door\u00a0·</span>');
 });

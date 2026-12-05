@@ -89,7 +89,7 @@ describe("quiet rows", () => {
   test("a dot, what happened with its time, then place · cause, quiet text; never opacity", () => {
     const html = renderRow(one(chg("Auto · Low speed", "Auto · Medium speed", "winix_auto")), purifier);
     expect(html).toContain('<li class="ev quiet">');
-    expect(html).toMatch(/<span class="mk" aria-hidden="true"><\/span><span class="top"><span class="w"><span class="what">Low → Medium speed<\/span><\/span><span class="tm">[^<]+<\/span><\/span><span class="c"><span class="seg">Purifier · Bedroom<\/span> · <span class="seg">Winix Auto \(odor\)<\/span><\/span>/);
+    expect(html).toMatch(/<span class="mk" aria-hidden="true"><\/span><span class="top"><span class="w"><span class="what">Low → Medium speed<\/span><\/span><span class="tm">[^<]+<\/span><\/span><span class="c"><span class="seg">Purifier · Bedroom\u00a0·<\/span> <span class="seg">Winix Auto \(odor\)<\/span><\/span>/);
     const quietCss = historyCss.split("\n").filter((l) => l.includes(".ev.quiet")).join("\n");
     expect(quietCss).not.toContain("opacity");
     expect(quietCss).toContain("min-height: 44px");
@@ -130,7 +130,7 @@ describe("render details from the review", () => {
   test("a plan annotation keeps each part together: '427 (usual 31)' never splits", () => {
     const plan = one({ t: "plan", req: "medium", why: "voc_burst", voc: 427, base: 31, by: "air_control", mode: "shadow" });
     expect(renderRow(plan, { room: "Living Room", device: "Purifier", type: "purifier" })).toContain(
-      '<span class="c"><span class="seg">Purifier · Living Room</span> · <span class="seg">VOC burst</span> · <span class="seg">427 (usual 31)</span></span>',
+      '<span class="c"><span class="seg">Purifier · Living Room\u00a0·</span> <span class="seg">VOC burst\u00a0·</span> <span class="seg">427 (usual 31)</span></span>',
     );
   });
 });

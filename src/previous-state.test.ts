@@ -127,7 +127,7 @@ describe("the row and the sheet", () => {
   const i = items[0]!;
   test("the row: cause only, as before beta.3; VoiceOver doesn't hear a duration", () => {
     const html = renderRow(i, meta);
-    expect(html).toContain('<span class="c"><span class="seg">Purifier · Kitchen</span> · <span class="seg">Winix Auto (odor)</span></span>'); // a quiet row
+    expect(html).toContain('<span class="c"><span class="seg">Purifier · Kitchen\u00a0·</span> <span class="seg">Winix Auto (odor)</span></span>'); // a quiet row
     expect(html).not.toContain("Was ");
     expect(html).toContain('aria-label="Purifier · Kitchen. High to Medium speed. Winix Auto (odor). ');
   });

@@ -387,7 +387,7 @@ describe("house-wide Activity (several logs merged)", () => {
     const meta = (i: (typeof items)[number]) => ({ room: (i.entry.source ?? "").replace(" purifier", ""), device: "", type: "purifier" });
     expect(summary(items, now, meta)).toBe("Bedroom. Low to Medium speed. Winix Auto (odor). 58 min ago");
     const list = renderHistoryList(items, now, "Activity", meta);
-    expect(list).toContain('<span class="c"><span class="seg">Bedroom</span> · <span class="seg">Winix Auto (odor)</span></span>'); // quiet: place · cause
+    expect(list).toContain('<span class="c"><span class="seg">Bedroom\u00a0·</span> <span class="seg">Winix Auto (odor)</span></span>'); // quiet: place · cause
     expect(list).toContain('<span class="pl">Living Room</span>'); // the command not applied stands out
   });
   test("validate: logs (entity + label each) instead of entity", () => {

@@ -139,7 +139,7 @@ class HomeGlassCard extends HTMLElement {
         const item = [...collapseRuns(all, this.metaOf()), ...all].find((i) => itemKey(i) === arg); // a run row, or any event
         if (!d || !item) return;
         this.opener = (e.target as HTMLElement).closest<HTMLElement>("[data-go]") ?? undefined;
-        d.innerHTML = renderEventSheet(item, this.metaOf()(item), Date.now());
+        d.innerHTML = renderEventSheet(item, this.metaOf()(item), Date.now(), all);
         d.showModal();
         d.querySelector<HTMLElement>("#sh-t")?.focus();
       } else if (kind === "close") {

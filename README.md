@@ -191,6 +191,15 @@ purifier. *Quiet:* Winix Auto's own speed changes, lights, back online, "VOC bac
 happened with its time, then place · cause in secondary text (the cause's source detail, e.g. "Hue app, Apple Home or
 Siri", is in the details sheet). VoiceOver hears every row's full sentence, a level first ("Caution: Air, Bedroom. …").
 
+**Air control and its watchdog** (v0.25.0-beta.3). The watchdog taking a room over (`by: "watchdog"`,
+`why: "watchdog"`) is a prominent row with Home's amber Caution marker: "Fallback: Auto · Air control stopped
+responding · Air control watchdog · applied in 4 s" ("Not applied: Auto" in red if the purifier didn't follow). It is a
+problem (Problems filter, Home's Activity button) until Air control writes again for that room (any plan or command,
+within 24 h); its sheet says "Air control back in charge at 3:40 PM". Air control's own commands (`by: "air_control"`)
+read like any command, from "Air control". An active plan it didn't send says why on its quiet "Not sent" line
+(`held`: a person's change, held until …; hourly limit, until …; too soon after the last change; purifier offline;
+waiting for the purifier's report); one held as `satisfied` (the purifier already does it) isn't shown.
+
 **Runs** (v0.25.0-beta.2): Winix Auto's own speed changes on one purifier, each within 15 min of the one before and
 all within 60 min on one day, are one quiet row at the newest change: "Low → Medium → High speed / Purifier · Kitchen ·
 Winix Auto (odor) · 2 changes from 4:31 PM" (from 5 speeds on, or ending where it began: "4 speed changes, ended on

@@ -770,7 +770,7 @@ function pairEntries(entries, now, windowMs = 360000) {
     const seen = entries.filter((c) => c.kind === "chg" && mine(c) && c.time >= e.time && c.time - e.time <= windowMs);
     const result = seen.find((c) => fulfils(e, c.to));
     const between = result ? seen.filter((c) => c.time <= result.time && c !== result) : seen;
-    const plans = entries.filter((p) => p.kind === "plan" && mine(p) && askText(p) === askText(e) && Math.abs(p.time - e.time) <= 120000);
+    const plans = entries.filter((p) => p.kind === "plan" && mine(p) && !p.d?.held && askText(p) === askText(e) && Math.abs(p.time - e.time) <= 120000);
     for (const c of [...between, ...result ? [result] : [], ...plans])
       used.add(c);
     const item = {
@@ -914,9 +914,25 @@ var WHY = {
   normal: "Back to normal",
   odor: "Smell in a dark room",
   odor_clear: "Smell cleared",
-  odor_cap: "Smell in a dark room: 45 min limit"
+  odor_cap: "Smell in a dark room: 45 min limit",
+  watchdog: "Air control stopped responding"
 };
-var BY = { pm25_auto: "Purifier speed", air_control: "Air control" };
+var TAKEOVER = "Fallback";
+function heldText(d) {
+  const until = typeof d.until === "number" ? clock(d.until * 1000) : "";
+  if (d.held === "person")
+    return until ? `a person's change, held until ${until}` : "a person's change";
+  if (d.held === "budget")
+    return until ? `hourly limit, until ${until}` : "hourly limit";
+  if (d.held === "spacing")
+    return "too soon after the last change";
+  if (d.held === "unavailable")
+    return "purifier offline";
+  if (d.held === "waiting")
+    return "waiting for the purifier's report";
+  return "";
+}
+var BY = { pm25_auto: "Purifier speed", air_control: "Air control", watchdog: "Air control watchdog" };
 var num = (x) => typeof x === "number" ? Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10) : "";
 function askText(e) {
   const d = e.d ?? {};
@@ -1011,7 +1027,8 @@ function describe(i) {
   if (i.kind === "plan") {
     const p = i.entry;
     const shadow = p.d?.mode === "shadow" || /shadow/i.test(p.by);
-    return { tone: "plan", flag: "Not sent", what: askText(p), cause: { kind: "plan", label: "Plan", text: reasonText(p) }, by: byText(p), note: "", time: p.time, source: p.source, ...shadow ? { tag: "Shadow mode" } : {} };
+    const held = heldText(p.d ?? {});
+    return { tone: "plan", flag: "Not sent", what: askText(p), cause: { kind: "plan", label: "Plan", text: [reasonText(p), held].filter(Boolean).join(" · ") }, by: byText(p), note: "", time: p.time, source: p.source, ...shadow ? { tag: "Shadow mode" } : {} };
   }
   if (i.kind === "chg") {
     const c = i.entry;
@@ -1023,13 +1040,21 @@ function describe(i) {
   const by = byText(c);
   if (i.result) {
     const s = Math.round((i.result.time - c.time) / 1000);
-    return { tone: "normal", flag: "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", was: cmdWas(c, firstChange(i)), time: i.result.time, source: c.source };
+    const takeover = c.by === "watchdog";
+    return { tone: "normal", flag: takeover ? TAKEOVER : "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", was: cmdWas(c, firstChange(i)), time: i.result.time, source: c.source, ...takeover ? { level: "caution" } : {} };
   }
   return i.status === "waiting" ? { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source } : { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
 }
-var isProblem = (i, r = describe(i), m = NO_META) => r.tone === "alert" || i.kind === "chg" && i.entry.to === "Offline" && tierOf(i, m, r) === "prominent";
+var isProblem = (i, r = describe(i), m = NO_META) => r.tone === "alert" || isTakeover(i) || i.kind === "chg" && i.entry.to === "Offline" && tierOf(i, m, r) === "prominent";
+var isTakeover = (i) => i.kind === "cmd" && i.entry.by === "watchdog" && !!i.result;
+function backInCharge(p, items) {
+  const t = items.filter((i) => i.entry.source === p.entry.source && (i.kind === "cmd" || i.kind === "plan") && i.entry.by === "air_control" && i.entry.time > p.entry.time).map((i) => i.entry.time);
+  return t.length ? Math.min(...t) : undefined;
+}
 function openProblem(items, now, hours = 24, metaOf = noMeta) {
   const t = (i) => describe(i).time;
+  const rank = (p) => describe(p).tone === "alert" ? 0 : isTakeover(p) ? 1 : 2;
+  let worst;
   for (const p of items) {
     if (now - t(p) > hours * 3600000)
       break;
@@ -1037,18 +1062,19 @@ function openProblem(items, now, hours = 24, metaOf = noMeta) {
       continue;
     const later = items.filter((i) => i.entry.source === p.entry.source && t(i) > t(p));
     const offline = p.kind === "chg";
-    const fixed = later.some((i) => offline ? i.kind === "chg" : i.kind === "cmd" && !!i.result);
-    if (!fixed)
-      return p;
+    const fixed = isTakeover(p) ? backInCharge(p, items) !== undefined : later.some((i) => offline ? i.kind === "chg" : i.kind === "cmd" && !!i.result);
+    if (!fixed && (!worst || rank(p) < rank(worst)))
+      worst = p;
   }
-  return;
+  return worst;
 }
 var NO_META = { room: "", device: "", type: "" };
 var noMeta = () => NO_META;
 var placeOf = (m, withRoom = true) => [m.device, withRoom ? m.room : ""].filter(Boolean).join(" · ");
 var metaFor = (i, m) => i.kind === "obs" ? { ...m, device: "Air", type: "air" } : m;
+var isShown = (i) => !(i.kind === "plan" && i.entry.d?.held === "satisfied");
 function summary(items, now, metaOf = noMeta) {
-  const i = items[0];
+  const i = items.find(isShown);
   if (!i)
     return "No changes recorded yet";
   const r = describe(i);
@@ -1065,6 +1091,7 @@ var historyCss = `
             background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); color: var(--secondary-text-color); --mdc-icon-size: 22px; }
   .hb.on .ic { background: rgba(var(--rgb-primary-color, 3,169,244), .15); color: var(--primary-color); }
   .hb.alert .ic { background: rgba(var(--rgb-error-color, 219,68,55), .15); color: var(--error-color); }
+  .hb.caution .ic { background: color-mix(in srgb, var(--warning-color, #ffa600) 20%, var(--ha-card-background, var(--card-background-color))); color: var(--hgc-caution-glyph, #b26b00); }
   .hb .tx { display: grid; min-width: 0; flex: 1; }
   .hb .r1 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .hb .tn { font-size: 14px; line-height: 20px; font-weight: 600; }
@@ -1072,16 +1099,17 @@ var historyCss = `
   .chev { color: var(--secondary-text-color); --mdc-icon-size: 20px; flex: none; }
   .hb .chev { margin-right: -4px; }
   .hb .one { font-size: 16px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hb .sub { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* the second line wraps, never cut ("Air control stopped responding" in full) */
+  .hb .sub { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
   .hb .sub2 { display: flex; min-width: 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
   .hb .sub2 .why { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hb .sub2 .when { flex: none; white-space: nowrap; }
-  .hb .sub2.alert .why { color: var(--error-color); font-weight: 600; }
+  .hb .sub2.alert .why { color: var(--primary-text-color); font-weight: 600; } /* red text fails contrast: the red icon carries the colour */
   .what { font-weight: 500; }
   .rm { color: var(--primary-text-color); font-weight: 500; }
   .plan .what { font-weight: 400; color: var(--secondary-text-color); }
   .lead { font-weight: 700; color: var(--primary-text-color); }
-  .lead.alert { color: var(--error-color); }
+  .lead.alert { color: var(--primary-text-color); } /* "Not applied:" in red fails contrast at 17 px (3.97:1 dark); the red marker carries it */
   /* squint test: what didn't happen is a quiet annotation (still said in words); what happened stands out */
   .ev.note .evb { padding-top: 4px; padding-bottom: 4px; min-height: 44px; }
   .ev.note .mk { grid-row: 1 / span 2; width: 14px; height: 14px; margin: 4px 9px 0; border: 1.5px dashed var(--secondary-text-color);
@@ -1169,7 +1197,7 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
     const tag = go ? "button" : "div";
     return `<${tag} class="hb${status.on ? " on" : ""}${alert ? " alert" : ""}${go ? "" : " ro"}"${go ? ` data-go="${esc(go)}"` : ' role="group"'} aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${alert ? "mdi:alert-outline" : "mdi:air-purifier"}"></ha-icon></span><span class="tx"><span class="r1"><span class="tn">Status</span></span><span class="one">${esc(status.text)}</span>${r ? `<span class="sub2${alert ? " alert" : ""}"><span class="why">${esc(why)}</span><span class="when">&nbsp;· ${esc(relative(r.time, now))}</span></span>` : ""}</span>${go ? '<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon>' : ""}</${tag}>`;
   }
-  const i = items[0];
+  const i = items.find(isShown);
   const r = i ? describe(i) : undefined;
   const label = `${name}. ${summary(items, now, metaOf)}`;
   let body;
@@ -1181,7 +1209,7 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
     const sub = [where ? `<span class="rm">${esc(where)}</span>` : "", why ? esc(why) : ""].filter(Boolean).join(" · ");
     body = `<span class="r1"><span class="tn">${esc(name)}</span><span class="tm">${esc(relative(r.time, now))}</span></span><span class="one">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${sub ? `<span class="sub">${sub}</span>` : ""}`;
   }
-  return `<button class="hb ${r?.tone ?? ""}" data-go="${esc(go)}" aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${r?.tone === "alert" ? "mdi:alert-outline" : "mdi:history"}"></ha-icon></span><span class="tx">${body}</span></button>`;
+  return `<button class="hb ${r?.tone ?? ""}${r?.level === "caution" ? " caution" : ""}" data-go="${esc(go)}" aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${r?.tone === "alert" ? "mdi:alert-outline" : r?.level === "caution" ? "mdi:alert-circle-outline" : "mdi:history"}"></ha-icon></span><span class="tx">${body}</span></button>`;
 }
 var itemKey = (i) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
 function tierOf(i, m, r = describe(i)) {
@@ -1284,13 +1312,19 @@ function collapseRuns(items, metaOf) {
   return out;
 }
 var shortCause = (r) => r.cause.kind === "outside" ? r.cause.text.replace(/(?:^| · )Hue app, Apple Home or Siri$/, "") : r.cause.text;
-var segs = (place, detail) => [place, ...detail ? detail.split(" · ") : []].filter(Boolean).map((p) => p.length <= 28 ? `<span class="seg">${esc(p)}</span>` : esc(p)).join(" · ");
+var segs = (place, detail) => {
+  const parts = [place, ...detail ? detail.split(" · ") : []].filter(Boolean);
+  return parts.map((p, k) => {
+    const t = esc(p) + (k < parts.length - 1 ? " ·" : "");
+    return p.length <= 28 ? `<span class="seg">${t}</span>` : t;
+  }).join(" ");
+};
 function renderRow(i, m, withRoom = true) {
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
   const tier = tierOf(i, m, r);
-  const spoken = (r.level ? [`${r.flag}: ${place.replace(/ · /g, ", ")}`, r.what, r.cause.text, clock(r.time)] : [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)]).filter(Boolean).join(". ").replace(/ → /g, " to ").replace(/₂/g, "2");
+  const spoken = (r.level && i.kind === "obs" ? [`${r.flag}: ${place.replace(/ · /g, ", ")}`, r.what, r.cause.text, clock(r.time)] : [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)]).filter(Boolean).join(". ").replace(/ → /g, " to ").replace(/₂/g, "2");
   if (r.tone === "plan") {
     const tag = r.tag ? ` <span class="pill">${esc(r.tag)}</span>` : "";
     const sub = segs(place, r.cause.text);
@@ -1315,7 +1349,7 @@ function dayHeading(ms, now) {
 function renderRows(items, now, metaOf, title, withRoom = true) {
   let html = "";
   let last = "";
-  for (const i of items) {
+  for (const i of items.filter(isShown)) {
     const d = dayHeading(describe(i).time, now);
     if (d !== last) {
       html += `${last ? "</ol>" : ""}<h3>${esc(d)}</h3><ol>`;
@@ -1398,7 +1432,7 @@ function eventRecords(i, windowMs = 360000, now = Date.now()) {
     ];
   }
   if (i.kind === "plan")
-    return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: "Not sent: nothing was changed" }];
+    return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: heldText(i.entry.d ?? {}) ? `Not sent: ${heldText(i.entry.d ?? {})}` : "Not sent: nothing was changed" }];
   const out = [
     ...i.plans.map((p) => ({ t: p.time, kind: "Decided", text: `${byText({ ...p, d: { ...p.d, mode: undefined } })}: ${ask(p)}` })),
     { t: i.entry.time, kind: "Command sent", text: `${byText(i.entry)}: ${ask(i.entry)}` },
@@ -1435,13 +1469,14 @@ var eventSheetCss = `
   .shwas { margin: 0; padding: 4px 0 4px; font-size: 16px; line-height: 22px; color: var(--primary-text-color); }
   .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 `;
-function renderEventSheet(i, m, now) {
+function renderEventSheet(i, m, now, items = []) {
   const r = describe(i);
   const title = [r.flag ? `${r.flag}: ${r.what}` : r.what, r.note].filter(Boolean).join(" · ");
   const sub = [placeOf(metaFor(i, m)), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
   const recs = eventRecords(i, undefined, now).map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""}${(x.more ?? []).map((n) => `<span class="rn x">${esc(n)}</span>`).join("")}</li>`).join("");
   const was = sheetWas(i, now);
-  const head = was ? `<p class="shwas"><span aria-hidden="true">${esc(was.text)}</span><span class="vh">${esc(was.spoken)}</span></p>` : "";
+  const back = isTakeover(i) ? backInCharge(i, items) : undefined;
+  const head = (was ? `<p class="shwas"><span aria-hidden="true">${esc(was.text)}</span><span class="vh">${esc(was.spoken)}</span></p>` : "") + (isTakeover(i) ? `<p class="shwas">${esc(back ? `Air control back in charge at ${clock(back)}` : "Air control not back in charge yet")}</p>` : "");
   return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(sub)}</p>${head}<ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
 }
 
@@ -1532,7 +1567,7 @@ function renderControls(f, rooms) {
   return `<div class="flt" role="search"><label class="srch"><ha-icon icon="mdi:magnify"></ha-icon><input type="search" placeholder="Search" aria-label="Search activity" enterkeyhint="search" autocomplete="off" value="${esc(f.q)}" data-f="q"></label><div class="pick">${sel("room", "Room", [["", "All rooms"], ...rooms.map((r) => [slug(r), r])], f.room, roomName || "All rooms", !!f.room)}${sel("show", "Show", SHOW, f.show, showName, f.show !== "all")}</div></div>`;
 }
 function renderResults(all, now, f, rooms, metaOf, days = 10) {
-  const items = collapseRuns(all, metaOf).filter((i) => matches(i, f, metaOf));
+  const items = collapseRuns(all, metaOf).filter((i) => isShown(i) && matches(i, f, metaOf));
   const filtered = isFiltered(f);
   const res = `<div class="res" role="status"${filtered && items.length ? "" : " hidden"}><span>${items.length} ${items.length === 1 ? "event" : "events"}</span><button data-f="clear">Clear filters</button></div>`;
   if (!items.length) {
@@ -1649,7 +1684,7 @@ class HomeGlassCard extends HTMLElement {
         if (!d || !item)
           return;
         this.opener = e.target.closest("[data-go]") ?? undefined;
-        d.innerHTML = renderEventSheet(item, this.metaOf()(item), Date.now());
+        d.innerHTML = renderEventSheet(item, this.metaOf()(item), Date.now(), all);
         d.showModal();
         d.querySelector("#sh-t")?.focus();
       } else if (kind === "close") {

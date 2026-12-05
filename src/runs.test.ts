@@ -89,7 +89,7 @@ describe("the run row", () => {
     const html = renderRow(r, META.kitchen!);
     expect(html).toContain('<li class="ev quiet">');
     expect(html).toContain('<span class="what">Low → Medium → High speed</span>');
-    expect(html).toContain(`<span class="c"><span class="seg">Purifier · Kitchen</span> · <span class="seg">Winix Auto (odor)</span> · <span class="seg">2 changes from ${clock((T + 120) * 1000)}</span></span>`);
+    expect(html).toContain(`<span class="c"><span class="seg">Purifier · Kitchen\u00a0·</span> <span class="seg">Winix Auto (odor)\u00a0·</span> <span class="seg">2 changes from ${clock((T + 120) * 1000)}</span></span>`);
     expect(html).toContain(`<span class="tm">${clock((T + 360) * 1000)}</span>`);
     expect(html).not.toContain("–"); // no repeated time range on the row
   });

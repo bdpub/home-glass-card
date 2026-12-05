@@ -175,7 +175,8 @@ export function pairEntries(entries: Entry[], now: number, windowMs = 360_000): 
     const seen = entries.filter((c): c is Chg => c.kind === "chg" && mine(c) && c.time >= e.time && c.time - e.time <= windowMs);
     const result = seen.find((c) => fulfils(e, c.to));
     const between = result ? seen.filter((c) => c.time <= result.time && c !== result) : seen;
-    const plans = entries.filter((p): p is Plan => p.kind === "plan" && mine(p) && askText(p) === askText(e) && Math.abs(p.time - e.time) <= 120_000);
+    // the decision behind it: a plan with the same request, sent (a plan that says why it wasn't sent stays its own row)
+    const plans = entries.filter((p): p is Plan => p.kind === "plan" && mine(p) && !p.d?.held && askText(p) === askText(e) && Math.abs(p.time - e.time) <= 120_000);
     for (const c of [...between, ...(result ? [result] : []), ...plans]) used.add(c);
     const item: Extract<Item, { kind: "cmd" }> = {
       kind: "cmd", entry: e, result, plans, between, repeats: [],
@@ -325,8 +326,24 @@ const WHY: Record<string, string> = {
   odor: "Smell in a dark room",
   odor_clear: "Smell cleared",
   odor_cap: "Smell in a dark room: 45 min limit",
+  watchdog: "Air control stopped responding",
 };
-const BY: Record<string, string> = { pm25_auto: "Purifier speed", air_control: "Air control" }; // pm25_auto: the automation "Purifier speed" (named "Purifiers follow PM2.5" until 2026-12-02)
+/** The status word of an applied watchdog take-over (owner, 2026-12-05): it matches the room's `fallback` mode. */
+export const TAKEOVER = "Fallback";
+/**
+ * Why an active plan wasn't sent (Air control 0.10.0-beta.3: `held`, with `until` for a person's hold and the hourly
+ * limit). `satisfied` (the purifier already does it) isn't shown at all: see isShown.
+ */
+export function heldText(d: Record<string, unknown>): string {
+  const until = typeof d.until === "number" ? clock(d.until * 1000) : "";
+  if (d.held === "person") return until ? `a person's change, held until ${until}` : "a person's change";
+  if (d.held === "budget") return until ? `hourly limit, until ${until}` : "hourly limit";
+  if (d.held === "spacing") return "too soon after the last change";
+  if (d.held === "unavailable") return "purifier offline";
+  if (d.held === "waiting") return "waiting for the purifier's report";
+  return "";
+}
+const BY: Record<string, string> = { pm25_auto: "Purifier speed", air_control: "Air control", watchdog: "Air control watchdog" }; // pm25_auto: the automation "Purifier speed" (named "Purifiers follow PM2.5" until 2026-12-02)
 const num = (x: unknown) => (typeof x === "number" ? (Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10)) : "");
 
 /** What was asked: "Turbo", "Turn on · Auto", "Notify: Very high (critical, everyone)"; older entries as written. */
@@ -457,7 +474,8 @@ export function describe(i: Item): Row {
   if (i.kind === "plan") {
     const p = i.entry;
     const shadow = p.d?.mode === "shadow" || /shadow/i.test(p.by);
-    return { tone: "plan", flag: "Not sent", what: askText(p), cause: { kind: "plan", label: "Plan", text: reasonText(p) }, by: byText(p), note: "", time: p.time, source: p.source, ...(shadow ? { tag: "Shadow mode" } : {}) };
+    const held = heldText(p.d ?? {});
+    return { tone: "plan", flag: "Not sent", what: askText(p), cause: { kind: "plan", label: "Plan", text: [reasonText(p), held].filter(Boolean).join(" · ") }, by: byText(p), note: "", time: p.time, source: p.source, ...(shadow ? { tag: "Shadow mode" } : {}) };
   }
   if (i.kind === "chg") {
     const c = i.entry;
@@ -469,7 +487,8 @@ export function describe(i: Item): Row {
   const by = byText(c);
   if (i.result) {
     const s = Math.round((i.result.time - c.time) / 1000);
-    return { tone: "normal", flag: "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", was: cmdWas(c, firstChange(i)), time: i.result.time, source: c.source };
+    const takeover = c.by === "watchdog";
+    return { tone: "normal", flag: takeover ? TAKEOVER : "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", was: cmdWas(c, firstChange(i)), time: i.result.time, source: c.source, ...(takeover ? { level: "caution" as const } : {}) };
   }
   return i.status === "waiting"
     ? { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source }
@@ -482,23 +501,36 @@ export function describe(i: Item): Row {
  * a purifier offline is prominent; a light going offline, e.g. at a wall switch, is quiet and not a problem).
  */
 export const isProblem = (i: Item, r: Row = describe(i), m: Meta = NO_META) =>
-  r.tone === "alert" || (i.kind === "chg" && i.entry.to === "Offline" && tierOf(i, m, r) === "prominent");
+  r.tone === "alert" || isTakeover(i) || (i.kind === "chg" && i.entry.to === "Offline" && tierOf(i, m, r) === "prominent");
+/** The watchdog took a room over (its command was applied). */
+export const isTakeover = (i: Item) => i.kind === "cmd" && i.entry.by === "watchdog" && !!i.result;
+/** Air control back in charge of a take-over's room: its first later entry there (a plan or a command), or undefined. */
+export function backInCharge(p: Item, items: Item[]): number | undefined {
+  const t = items
+    .filter((i) => i.entry.source === p.entry.source && (i.kind === "cmd" || i.kind === "plan") && (i.entry as { by?: string }).by === "air_control" && i.entry.time > p.entry.time)
+    .map((i) => i.entry.time);
+  return t.length ? Math.min(...t) : undefined;
+}
 
 /**
- * The newest problem still unresolved (within `hours`), or undefined. A not-applied command is resolved by a later
- * applied command from the same source; going offline by any later change from that source.
+ * The worst problem still unresolved (within `hours`), or undefined: a command not applied (red) before a watchdog
+ * take-over (amber) before a purifier offline, the newest first within each, as Home orders its levels. A not-applied
+ * command is resolved by a later applied command from the same source; going offline by any later change from that
+ * source; a take-over by Air control writing again for that room.
  */
 export function openProblem(items: Item[], now: number, hours = 24, metaOf: MetaOf = noMeta): Item | undefined {
   const t = (i: Item) => describe(i).time;
+  const rank = (p: Item) => (describe(p).tone === "alert" ? 0 : isTakeover(p) ? 1 : 2);
+  let worst: Item | undefined;
   for (const p of items) {
     if (now - t(p) > hours * 3600e3) break; // items are newest first
     if (!isProblem(p, describe(p), metaOf(p))) continue;
     const later = items.filter((i) => i.entry.source === p.entry.source && t(i) > t(p));
     const offline = p.kind === "chg";
-    const fixed = later.some((i) => (offline ? i.kind === "chg" : i.kind === "cmd" && !!i.result));
-    if (!fixed) return p;
+    const fixed = isTakeover(p) ? backInCharge(p, items) !== undefined : later.some((i) => (offline ? i.kind === "chg" : i.kind === "cmd" && !!i.result));
+    if (!fixed && (!worst || rank(p) < rank(worst))) worst = p; // newest first, so a tie keeps the newer
   }
-  return undefined;
+  return worst;
 }
 
 /** Where an item happened and on what — from the log it came from (card config), never from the entry. */
@@ -518,9 +550,16 @@ export const placeOf = (m: Meta, withRoom = true) => [m.device, withRoom ? m.roo
 /** An air observation is about the room's air, not the device whose log carries it: "Air · Bedroom". */
 export const metaFor = (i: Item, m: Meta): Meta => (i.kind === "obs" ? { ...m, device: "Air", type: "air" } : m);
 
+/**
+ * Rows the log shows. An active plan held as `satisfied` (the purifier already does what Air control wants, e.g.
+ * Winix Auto at a higher speed) says nothing worth reading and isn't shown; it still counts as Air control being
+ * back in charge after a take-over.
+ */
+export const isShown = (i: Item) => !(i.kind === "plan" && i.entry.d?.held === "satisfied");
+
 /** Plain sentences for the newest item: the button's accessible name (no symbols that read badly). */
 export function summary(items: Item[], now: number, metaOf: MetaOf = noMeta): string {
-  const i = items[0];
+  const i = items.find(isShown);
   if (!i) return "No changes recorded yet";
   const r = describe(i);
   const head = r.flag ? `${r.flag}: ${r.what}` : r.what;
@@ -537,6 +576,7 @@ export const historyCss = `
             background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); color: var(--secondary-text-color); --mdc-icon-size: 22px; }
   .hb.on .ic { background: rgba(var(--rgb-primary-color, 3,169,244), .15); color: var(--primary-color); }
   .hb.alert .ic { background: rgba(var(--rgb-error-color, 219,68,55), .15); color: var(--error-color); }
+  .hb.caution .ic { background: color-mix(in srgb, var(--warning-color, #ffa600) 20%, var(--ha-card-background, var(--card-background-color))); color: var(--hgc-caution-glyph, #b26b00); }
   .hb .tx { display: grid; min-width: 0; flex: 1; }
   .hb .r1 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .hb .tn { font-size: 14px; line-height: 20px; font-weight: 600; }
@@ -544,16 +584,17 @@ export const historyCss = `
   .chev { color: var(--secondary-text-color); --mdc-icon-size: 20px; flex: none; }
   .hb .chev { margin-right: -4px; }
   .hb .one { font-size: 16px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hb .sub { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* the second line wraps, never cut ("Air control stopped responding" in full) */
+  .hb .sub { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
   .hb .sub2 { display: flex; min-width: 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
   .hb .sub2 .why { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hb .sub2 .when { flex: none; white-space: nowrap; }
-  .hb .sub2.alert .why { color: var(--error-color); font-weight: 600; }
+  .hb .sub2.alert .why { color: var(--primary-text-color); font-weight: 600; } /* red text fails contrast: the red icon carries the colour */
   .what { font-weight: 500; }
   .rm { color: var(--primary-text-color); font-weight: 500; }
   .plan .what { font-weight: 400; color: var(--secondary-text-color); }
   .lead { font-weight: 700; color: var(--primary-text-color); }
-  .lead.alert { color: var(--error-color); }
+  .lead.alert { color: var(--primary-text-color); } /* "Not applied:" in red fails contrast at 17 px (3.97:1 dark); the red marker carries it */
   /* squint test: what didn't happen is a quiet annotation (still said in words); what happened stands out */
   .ev.note .evb { padding-top: 4px; padding-bottom: 4px; min-height: 44px; }
   .ev.note .mk { grid-row: 1 / span 2; width: 14px; height: 14px; margin: 4px 9px 0; border: 1.5px dashed var(--secondary-text-color);
@@ -660,7 +701,7 @@ export function renderHistoryButton(items: Item[], now: number, name: string, go
       r ? `<span class="sub2${alert ? " alert" : ""}"><span class="why">${esc(why)}</span><span class="when">&nbsp;· ${esc(relative(r.time, now))}</span></span>` : ""
     }</span>${go ? '<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon>' : ""}</${tag}>`;
   }
-  const i = items[0];
+  const i = items.find(isShown);
   const r = i ? describe(i) : undefined;
   const label = `${name}. ${summary(items, now, metaOf)}`;
   let body: string;
@@ -673,8 +714,9 @@ export function renderHistoryButton(items: Item[], now: number, name: string, go
       r.what,
     )}</span></span>${sub ? `<span class="sub">${sub}</span>` : ""}`;
   }
-  return `<button class="hb ${r?.tone ?? ""}" data-go="${esc(go)}" aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${
-    r?.tone === "alert" ? "mdi:alert-outline" : "mdi:history"
+  // a take-over shows Home's amber Caution marker (the failsafe worked); not applied keeps the red alert
+  return `<button class="hb ${r?.tone ?? ""}${r?.level === "caution" ? " caution" : ""}" data-go="${esc(go)}" aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${
+    r?.tone === "alert" ? "mdi:alert-outline" : r?.level === "caution" ? "mdi:alert-circle-outline" : "mdi:history"
   }"></ha-icon></span><span class="tx">${body}</span></button>`;
 }
 
@@ -792,8 +834,16 @@ export function collapseRuns(items: Item[], metaOf: MetaOf): Item[] {
 /** A quiet row's detail: the cause without its source detail ("Scene Read", not "… · Hue app, Apple Home or Siri"); the sheet keeps it. */
 const shortCause = (r: Row) => (r.cause.kind === "outside" ? r.cause.text.replace(/(?:^| · )Hue app, Apple Home or Siri$/, "") : r.cause.text);
 /** " · "-joined parts, each kept on one line ("lasted 25 min" never breaks); a long part may still wrap. */
-const segs = (place: string, detail: string) =>
-  [place, ...(detail ? detail.split(" · ") : [])].filter(Boolean).map((p) => (p.length <= 28 ? `<span class="seg">${esc(p)}</span>` : esc(p))).join(" · ");
+// each part carries the separator after it ("10 ·"), so a wrapped line never starts with "·"
+const segs = (place: string, detail: string) => {
+  const parts = [place, ...(detail ? detail.split(" · ") : [])].filter(Boolean);
+  return parts
+    .map((p, k) => {
+      const t = esc(p) + (k < parts.length - 1 ? "\u00a0·" : "");
+      return p.length <= 28 ? `<span class="seg">${t}</span>` : t;
+    })
+    .join(" ");
+};
 
 export function renderRow(i: Item, m: Meta, withRoom = true): string {
   const r = describe(i);
@@ -804,7 +854,7 @@ export function renderRow(i: Item, m: Meta, withRoom = true): string {
   // line's getting a little crowded")
   // an air level leads what VoiceOver hears, as on Home: "Caution: Air, Bedroom. VOC rose sharply. …"
   const spoken = (
-    r.level
+    r.level && i.kind === "obs"
       ? [`${r.flag}: ${place.replace(/ · /g, ", ")}`, r.what, r.cause.text, clock(r.time)]
       : [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)]
   ).filter(Boolean).join(". ").replace(/ → /g, " to ").replace(/₂/g, "2");
@@ -848,7 +898,7 @@ export function dayHeading(ms: number, now: number): string {
 export function renderRows(items: Item[], now: number, metaOf: MetaOf, title: string, withRoom = true): string {
   let html = "";
   let last = "";
-  for (const i of items) {
+  for (const i of items.filter(isShown)) {
     const d = dayHeading(describe(i).time, now);
     if (d !== last) {
       html += `${last ? "</ol>" : ""}<h3>${esc(d)}</h3><ol>`;
@@ -960,7 +1010,7 @@ export function eventRecords(i: Item, windowMs = 360_000, now = Date.now()): Rec
       { t: o.time, kind: "Observed", text: `${obsWhat(o)}: ${Math.round(o.from)} → ${Math.round(o.to)}${unit ? " " + unit : ""}`, note: o.also.length ? `Also in ${o.also.join(", ")}` : undefined },
     ];
   }
-  if (i.kind === "plan") return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: "Not sent: nothing was changed" }];
+  if (i.kind === "plan") return [{ t: i.entry.time, kind: "Decided", text: `${byText(i.entry)}: ${ask(i.entry)}`, note: heldText(i.entry.d ?? {}) ? `Not sent: ${heldText(i.entry.d ?? {})}` : "Not sent: nothing was changed" }];
   const out: Record_[] = [
     // a decision that was carried out isn't "shadow" any more: name who decided, without the mode
     ...i.plans.map((p) => ({ t: p.time, kind: "Decided", text: `${byText({ ...p, d: { ...p.d, mode: undefined } })}: ${ask(p)}` })),
@@ -998,7 +1048,7 @@ export const eventSheetCss = `
 `;
 
 /** The sheet for one event: title says what it did; the list shows every record behind it. No controls. */
-export function renderEventSheet(i: Item, m: Meta, now: number): string {
+export function renderEventSheet(i: Item, m: Meta, now: number, items: Item[] = []): string {
   const r = describe(i);
   const title = [r.flag ? `${r.flag}: ${r.what}` : r.what, r.note].filter(Boolean).join(" · ");
   const sub = [placeOf(metaFor(i, m)), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
@@ -1009,7 +1059,10 @@ export function renderEventSheet(i: Item, m: Meta, now: number): string {
     .join("");
   // a summary of the event, not a record: under the place line, body size, primary colour; VoiceOver in full words
   const was = sheetWas(i, now);
-  const head = was ? `<p class="shwas"><span aria-hidden="true">${esc(was.text)}</span><span class="vh">${esc(was.spoken)}</span></p>` : "";
+  const back = isTakeover(i) ? backInCharge(i, items) : undefined;
+  const head =
+    (was ? `<p class="shwas"><span aria-hidden="true">${esc(was.text)}</span><span class="vh">${esc(was.spoken)}</span></p>` : "") +
+    (isTakeover(i) ? `<p class="shwas">${esc(back ? `Air control back in charge at ${clock(back)}` : "Air control not back in charge yet")}</p>` : "");
   return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(
     sub,
   )}</p>${head}<ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
