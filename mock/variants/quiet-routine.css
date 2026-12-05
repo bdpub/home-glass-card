@@ -1,0 +1,3 @@
+/* Quieter secondary lines */
+/* Example overlay: the line under each Activity row (why · who) a step smaller and lighter. */
+.ev .c, .ev .b { font-size: 13px; line-height: 18px; opacity: .8; }

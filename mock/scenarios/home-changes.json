@@ -1,0 +1,11 @@
+{
+  "about": "Home with air changes only: a PM2.5 rise still within limits (a quiet panel) and a VOC rise back down (closing the loop).",
+  "extends": "home",
+  "rooms": [
+    { "name": "Living Room", "temperature": 70.6, "humidity": 47, "co2": 690, "pm25": 1, "voc": 120, "purifier": "on", "filter_life": 90,
+      "change": [{ "reading": "voc", "dir": "down", "from": 485, "now": 120, "since": "@iso 11:18", "rose_from": 130, "rose_at": "@iso 10:54" }] },
+    { "name": "Office", "temperature": 69.4, "humidity": 45, "co2": 720, "pm25": 12, "voc": 88, "purifier": "on", "filter_life": 64,
+      "change": [{ "reading": "pm25", "dir": "up", "from": 0, "from_at": "@10:54", "now": 12, "peak": 12, "peak_at": "@11:09", "also_in": [], "unit": "µg/m³" }] },
+    { "name": "Bedroom 2", "temperature": 69.1, "humidity": 48, "co2": 640, "pm25": 0, "voc": 102, "purifier": "on", "filter_life": 81, "change": [] }
+  ]
+}

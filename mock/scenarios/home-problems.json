@@ -1,0 +1,12 @@
+{
+  "about": "Home with problems: a CO₂ warning, VOC cautions that rose sharply in two rooms, a filter running low, a purifier offline.",
+  "extends": "home",
+  "height": 1100,
+  "rooms": [
+    { "name": "Living Room", "temperature": 70.6, "humidity": 47, "co2": 690, "pm25": 1, "voc": 352, "purifier": "on", "filter_life": 90,
+      "change": [{ "reading": "voc", "dir": "up", "from": 110, "from_at": "@11:00", "now": 352, "peak": 352, "peak_at": "@11:15", "also_in": ["Office"] }] },
+    { "name": "Office", "temperature": 69.4, "humidity": 45, "co2": 2100, "pm25": 2, "voc": 478, "purifier": "on", "filter_life": 6,
+      "change": [{ "reading": "voc", "dir": "up", "from": 130, "from_at": "@10:54", "now": 478, "peak": 478, "peak_at": "@11:09", "also_in": ["Living Room"] }] },
+    { "name": "Bedroom 2", "temperature": 69.1, "humidity": 48, "co2": 640, "pm25": 0, "voc": 102, "purifier": "unavailable", "filter_life": 81, "change": [] }
+  ]
+}
