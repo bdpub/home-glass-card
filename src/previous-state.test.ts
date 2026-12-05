@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { describe as row, eventRecords, pairEntries, parseEntries, renderEventSheet, renderHistoryButton, renderRow, stateName, summary, wasSpoken, wasText } from "./history";
+import { describe as row, eventRecords, pairEntries, parseEntries, renderEventSheet, renderHistoryButton, renderRow, sheetWas, stateName, summary, wasSpoken, wasText } from "./history";
 import { matches, parseFilter, renderResults } from "./activity";
 import { clock, duration, durationSpoken } from "./util";
 
-// "It is not clear at a glance how long a fan ran on High" (owner, 2026-12-04), as revised by the review: every
-// purifier change row leads its secondary line with "Was High for 12 min", worked out from the log's own times.
+// "It is not clear at a glance how long a fan ran on High" (owner, 2026-12-04), as revised by the review: how long
+// the state a purifier left had lasted ("Was High for 12 min"), worked out from the log's own times. After beta.3
+// ("the line's getting a little crowded") it is in the details sheet's header only, never on the row.
 const T = Math.floor(new Date(2026, 11, 4, 15, 27).getTime() / 1000); // 3:27 PM local, epoch s
 const at = (o: object, min: number, sec = 0) => ({ s: JSON.stringify(o), lc: T + min * 60 + sec });
 const chg = (from: string | number, to: string | number, src = "winix_auto") => ({ t: "chg", from, to, src });
@@ -92,7 +93,8 @@ describe("interruptions that return to the same state are one stretch (presentat
       ["High → Sleep speed", undefined], // High didn't end here
       ["Low → High speed", undefined],
     ]);
-    expect(eventRecords(items[0]!, undefined, now)[0]!.more).toEqual([`Was High for 12 min, since ${clock(T * 1000)}`, `Winix briefly reported Sleep at ${clock((T + 240) * 1000)}`]);
+    expect(sheetWas(items[0]!, now)?.text).toBe(`Was High for 12 min, since ${clock(T * 1000)}`);
+    expect(eventRecords(items[0]!, undefined, now)[0]!.more).toEqual([`Winix briefly reported Sleep at ${clock((T + 240) * 1000)}`]); // the duration isn't repeated
   });
   test("a restore to the same state after a short time offline (a restart) doesn't start a new stretch", () => {
     const items = pairEntries(parseEntries([
@@ -107,7 +109,7 @@ describe("interruptions that return to the same state are one stretch (presentat
       ["Went offline", undefined],
       ["Low → High speed", undefined],
     ]);
-    expect(eventRecords(items[0]!, undefined, now)[0]!.more?.[1]).toBe(`Includes 3 min offline, ${clock((T + 3600) * 1000)} to ${clock((T + 3780) * 1000)}`);
+    expect(eventRecords(items[0]!, undefined, now)[0]!.more?.[0]).toBe(`Includes 3 min offline, ${clock((T + 3600) * 1000)} to ${clock((T + 3780) * 1000)}`);
   });
   test("a long time offline is its own stretch", () => {
     const items = pairEntries(parseEntries([
@@ -123,29 +125,40 @@ describe("interruptions that return to the same state are one stretch (presentat
 describe("the row and the sheet", () => {
   const items = pairEntries(parseEntries([at(chg("Auto · Low speed", "Auto · High speed"), 0), at(chg("Auto · High speed", "Auto · Medium speed"), 12)], "kitchen", P), now);
   const i = items[0]!;
-  test("leads the secondary line, unbroken, then the cause; VoiceOver in full words", () => {
+  test("the row: cause only, as before beta.3; VoiceOver doesn't hear a duration", () => {
     const html = renderRow(i, meta);
-    expect(html).toContain('<span class="c"><span class="was">Was High for 12 min</span> · Winix Auto (odor)</span>');
-    expect(html).toContain('aria-label="Purifier · Kitchen. High to Medium speed. Was High for 12 minutes, Winix Auto (odor). ');
-    expect(wasSpoken(row(i).was!)).toBe("Was High for 12 minutes");
+    expect(html).toContain('<span class="c">Winix Auto (odor)</span>');
+    expect(html).not.toContain("Was ");
+    expect(html).toContain('aria-label="Purifier · Kitchen. High to Medium speed. Winix Auto (odor). ');
   });
-  test("the sheet: a note under Changed, no made-up record, no brackets", () => {
+  test("the sheet: a header line right under the place line, full words for VoiceOver; no record, no note, no brackets", () => {
+    const sheet = renderEventSheet(i, meta, now);
+    const since = clock(T * 1000);
+    expect(sheet).toContain(`</p><p class="shwas"><span aria-hidden="true">Was High for 12 min, since ${since}</span><span class="vh">Was High for 12 minutes, since ${since}</span></p><ol class="rec"`);
+    expect(sheet).toContain('<p class="shsub">Purifier · Kitchen · ');
+    expect(wasSpoken(row(i).was!)).toBe("Was High for 12 minutes");
     const recs = eventRecords(i, undefined, now);
     expect(recs.map((r) => r.kind)).toEqual(["Changed"]);
-    expect(recs[0]!.more).toEqual([`Was High for 12 min, since ${clock(T * 1000)}`]);
-    const sheet = renderEventSheet(i, meta, now);
+    expect(recs[0]!.more).toBeUndefined();
     expect(sheet).not.toContain("Previous state");
     expect(sheet).not.toMatch(/\(\d+ min\)/);
+  });
+  test("no duration: no header line", () => {
+    const first = pairEntries(parseEntries([at(chg("Auto · Low speed", "Auto · High speed"), 0)], "kitchen", P), now)[0]!;
+    expect(sheetWas(first, now)).toBeUndefined();
+    expect(renderEventSheet(first, meta, now)).not.toContain("shwas");
   });
   test("across midnight the sheet names the start's day", () => {
     const late = Math.floor(new Date(2026, 11, 3, 23, 40).getTime() / 1000);
     const x = pairEntries(parseEntries([{ s: JSON.stringify(chg("Auto · Low speed", "Auto · High speed")), lc: late }, { s: JSON.stringify(chg("Auto · High speed", "Auto · Medium speed")), lc: late + 3600 }], "k", P), new Date(2026, 11, 4, 9).getTime())[0]!;
-    expect(eventRecords(x, undefined, new Date(2026, 11, 4, 9).getTime())[0]!.more![0]).toBe(`Was High for 1 h, since yesterday ${clock(late * 1000)}`);
+    expect(sheetWas(x, new Date(2026, 11, 4, 9).getTime())).toEqual({ text: `Was High for 1 h, since yesterday ${clock(late * 1000)}`, spoken: `Was High for 1 hour, since yesterday ${clock(late * 1000)}` });
   });
-  test("worked out before any filter: Room, Show and search keep it; search finds it", () => {
-    const html = renderResults(items, now, parseFilter("?room=kitchen&show=changes&q=medium"), ["Kitchen"], () => meta);
-    expect(html).toContain("Was High for 12 min");
-    expect(matches(i, parseFilter("?q=was high"), () => meta)).toBe(true);
+  test("worked out before any filter (the filtered row's sheet still has it); search doesn't match text the row doesn't show", () => {
+    const shown = items.filter((x) => matches(x, parseFilter("?room=kitchen&show=changes&q=medium"), () => meta));
+    expect(shown).toHaveLength(1);
+    expect(sheetWas(shown[0]!, now)?.text).toStartWith("Was High for 12 min");
+    expect(renderResults(items, now, parseFilter("?show=changes"), ["Kitchen"], () => meta)).not.toContain("Was ");
+    expect(matches(i, parseFilter("?q=was high"), () => meta)).toBe(false);
   });
   test("Status tiles and the Home button stay as they were", () => {
     expect(renderHistoryButton(items, now, "Activity log", "path:/x", { text: "On · Auto · Medium speed", on: true })).not.toContain("Was ");
@@ -154,7 +167,7 @@ describe("the row and the sheet", () => {
 });
 
 describe("grouped command rows: the state before the command", () => {
-  test("applied: how long the state the command changed had lasted, first on the line; note under its Observed record", () => {
+  test("applied: the sheet header says how long the state the command changed had lasted; the row stays clean", () => {
     const items = pairEntries(parseEntries([
       at(chg("Auto · Low speed", "Auto · High speed"), 0),
       at({ t: "cmd", req: "medium", why: "odor", odor: 2, by: "air_control" }, 12),
@@ -162,10 +175,11 @@ describe("grouped command rows: the state before the command", () => {
     ], "kitchen", P), now);
     const cmd = items.find((i) => i.kind === "cmd")!;
     expect(was(cmd)).toBe("Was High for 12 min"); // the command asked for a speed: the speed it left
-    expect(renderRow(cmd, meta)).toContain('<span class="c"><span class="was">Was High for 12 min</span> · Smell in a dark room · Winix odor Fair</span>');
+    expect(renderRow(cmd, meta)).toContain('<span class="c">Smell in a dark room · Winix odor Fair</span>');
     const recs = eventRecords(cmd, undefined, now);
     expect(recs.map((r) => r.kind)).toEqual(["Command sent", "Observed"]);
-    expect(recs[1]!.more).toEqual([`Was High for 12 min, since ${clock(T * 1000)}`]);
+    expect(recs[1]!.more).toBeUndefined();
+    expect(renderEventSheet(cmd, meta, now)).toContain(`<p class="shwas"><span aria-hidden="true">Was High for 12 min, since ${clock(T * 1000)}</span>`);
   });
   test("an Auto command names the mode it left; a Turbo command the speed (even when both changed)", () => {
     const items = pairEntries(parseEntries([

@@ -240,7 +240,7 @@ class HomeGlassCard extends HTMLElement {
     const multi = c.layout === "home" || !!c.logs?.length;
     // an entry's source is its log (the helper's entity id); where and on what come from the log's config (metaOf)
     return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined, {
-          // how long each state lasted: purifiers only (lights' brightness stretches are noise), from the device's
+          // how long each state lasted (the details sheet's header): purifiers only (lights' brightness stretches are noise), from the device's
           // whole loaded log, before any Room / Show / search filter
           durations: (l.type ?? "purifier") === "purifier",
           windowStart: this.histStart,

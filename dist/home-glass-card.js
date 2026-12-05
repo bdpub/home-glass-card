@@ -1102,7 +1102,6 @@ var historyCss = `
   .ev .w .what { font-weight: 400; } /* one bold line per row: the device; the change reads as its state */
   .ev.plan .w .what { color: var(--secondary-text-color); }
   .ev .c, .ev .b { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
-  .ev .was { white-space: nowrap; } /* "Was High for 12 min" never breaks */
   .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
   .empty { padding: 16px; margin: 0; color: var(--secondary-text-color); }
 `;
@@ -1147,17 +1146,14 @@ function renderRow(i, m, withRoom = true) {
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
-  const was = r.was ? wasText(r.was) : "";
-  const why = [r.was ? wasSpoken(r.was) : "", r.cause.text].filter(Boolean).join(", ");
-  const spoken = [place, r.flag, r.what, r.tag, why, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
-  const line = [was ? `<span class="was">${esc(was)}</span>` : "", r.cause.text ? esc(r.cause.text) : ""].filter(Boolean).join(" · ");
+  const spoken = [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
   if (r.tone === "plan") {
     const tag = r.tag ? ` <span class="pill">${esc(r.tag)}</span>` : "";
     const sub = [place, r.cause.text].filter(Boolean).join(" · ");
     const lead = r.tag ? "" : flagHtml(r);
     return `<li class="ev plan note"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w">${lead}<span class="what">${esc(r.what)}</span>${tag}</span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${esc(sub)}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
   }
-  const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(clock(r.time))}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${line ? `<span class="c">${line}</span>` : ""}${b ? `<span class="b">${esc(b)}</span>` : ""}`;
+  const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(clock(r.time))}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${b ? `<span class="b">${esc(b)}</span>` : ""}`;
   const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
   return `<li class="ev ${r.tone}">${row}</li>`;
 }
@@ -1192,12 +1188,29 @@ function sinceText(start, end, now) {
   const d = day(start, now);
   return `${d === "Today" || d === "Yesterday" ? d.toLowerCase() : d} ${clock(start)}`;
 }
+function eventWas(i) {
+  if (i.kind === "chg") {
+    const w = previousState(i.entry);
+    return w && { w, c: i.entry };
+  }
+  if (i.kind !== "cmd" || !i.result)
+    return;
+  const c = firstChange(i);
+  const w = cmdWas(i.entry, c);
+  return w && c && { w, c };
+}
+function sheetWas(i, now) {
+  const x = eventWas(i);
+  if (!x)
+    return;
+  const since = sinceText(x.w.start, x.w.end, now);
+  return { text: `${wasText(x.w)}, since ${since}`, spoken: `${wasSpoken(x.w)}, since ${since}` };
+}
 function wasNotes(c, now, named) {
   const w = named ?? previousState(c);
   if (!w)
     return [];
   return [
-    `${wasText(w)}, since ${sinceText(w.start, w.end, now)}`,
     ...w.breaks.map((b) => b.state === "Offline" ? `Includes ${duration(b.until - b.at)} offline, ${clock(b.at)} to ${clock(b.until)}` : `Winix briefly reported ${stateName(b.state, c.from)} at ${clock(b.at)}`)
   ];
 }
@@ -1256,13 +1269,17 @@ var eventSheetCss = `
   .rec .ok .rn { color: var(--primary-text-color); font-weight: 600; }
   .rec .rn.x, .rec .ok .rn.x { color: var(--secondary-text-color); font-weight: 400; } /* derived notes: "Was High for 12 min, since …" */
   .shsub { margin: 0; padding: 8px 0 0; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .shwas { margin: 0; padding: 4px 0 4px; font-size: 16px; line-height: 22px; color: var(--primary-text-color); }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 `;
 function renderEventSheet(i, m, now) {
   const r = describe(i);
   const title = [r.flag ? `${r.flag}: ${r.what}` : r.what, r.note].filter(Boolean).join(" · ");
   const sub = [placeOf(metaFor(i, m)), `${dayHeading(r.time, now)}`].filter(Boolean).join(" · ");
   const recs = eventRecords(i, undefined, now).map((x) => `<li class="${x.ok ? "ok" : ""}"><span class="rt">${esc(clockS(x.t))}</span><span class="rk">${esc(x.kind)}</span><span class="rx">${esc(x.text)}</span>${x.note ? `<span class="rn">${x.ok ? "✓ " : ""}${esc(x.note)}</span>` : ""}${(x.more ?? []).map((n) => `<span class="rn x">${esc(n)}</span>`).join("")}</li>`).join("");
-  return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(sub)}</p><ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
+  const was = sheetWas(i, now);
+  const head = was ? `<p class="shwas"><span aria-hidden="true">${esc(was.text)}</span><span class="vh">${esc(was.spoken)}</span></p>` : "";
+  return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(sub)}</p>${head}<ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
 }
 
 // src/activity.ts
@@ -1311,7 +1328,7 @@ function matches(i, f, metaOf) {
   if (f.show === "plans" && i.kind !== "plan")
     return false;
   if (f.q) {
-    const hay = [m.room, m.device, m.type, r.flag, r.what, r.cause.text, r.was ? wasText(r.was) : "", r.by, r.note].join(" ").toLowerCase();
+    const hay = [m.room, m.device, m.type, r.flag, r.what, r.cause.text, r.by, r.note].join(" ").toLowerCase();
     if (!f.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w)))
       return false;
   }
