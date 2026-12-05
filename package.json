@@ -6,5 +6,8 @@
   "scripts": {
     "build": "bun build src/home-glass-card.ts --outfile dist/home-glass-card.js --target browser",
     "test": "bun test"
+  },
+  "devDependencies": {
+    "ha-mockup": "github:bdpub/ha-mockup#v0.1.0"
   }
 }

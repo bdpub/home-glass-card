@@ -24,5 +24,5 @@
     "weather.home": { "state": "cloudy", "attributes": { "temperature": 41, "temperature_unit": "°F", "humidity": 86, "uv_index": 1, "pressure": 29.91, "pressure_unit": "inHg", "wind_bearing": 200, "wind_speed": 6, "wind_speed_unit": "mph" } },
     "script.sunset": "off"
   },
-  "forecast": { "temperature": 46, "templow": 37 }
+  "subscriptions": { "weather/subscribe_forecast": { "forecast": [{ "temperature": 46, "templow": 37 }] } }
 }

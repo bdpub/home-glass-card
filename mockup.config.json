@@ -1,0 +1,11 @@
+{
+  "bundle": "dist/home-glass-card.js",
+  "element": "home-glass-card",
+  "build": "bun run build",
+  "scenarios": "mock/scenarios",
+  "variants": "mock/variants",
+  "hooks": ["mock/hooks/rooms.js"],
+  "out": "mock/out",
+  "width": 390,
+  "height": 844
+}
