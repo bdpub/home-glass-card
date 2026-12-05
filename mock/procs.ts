@@ -117,21 +117,31 @@ export function verify(all = false): Check {
   return { ok, lines };
 }
 
-/** Kill everything a previous run left (recorded groups and any Chrome with one of our profiles), remove the temporary profiles, then verify. */
-export async function teardown(): Promise<Check> {
+/**
+ * Kill everything a previous run left (recorded groups and any Chrome with one of our profiles), remove the temporary
+ * profiles and run folders, then verify. `stale`: spare renders whose driver is still running (the wrapper's trap
+ * after a failed render uses this, so it never stops someone else's render).
+ */
+export async function teardown(stale = false): Promise<Check> {
   const killed: string[] = [];
+  const live = new Set(stale ? entries().filter((e) => e.owner !== process.pid && alive(e.owner)).map((e) => e.pgid) : []);
+  const list = ps();
   // only groups that hold one of our Chrome processes (never a recorded number since reused by something else)
-  const groups = new Set(ours(ps(), new Set(entries().map((e) => e.pgid))).map((p) => p.pgid));
+  const groups = new Set(ours(list, new Set(entries().map((e) => e.pgid))).map((p) => p.pgid));
   for (const g of groups) {
-    if (g === process.pid || g <= 1) continue;
+    if (g === process.pid || g <= 1 || live.has(g)) continue;
     killed.push(String(g));
     await killGroup(g);
   }
+  const keep = list.filter((p) => live.has(p.pgid)).map((p) => p.command).join("\n");
   if (existsSync(STATE)) {
-    for (const f of readdirSync(STATE)) if (/^(chrome|run)-/.test(f)) rmSync(join(STATE, f), { recursive: true, force: true });
-    rmSync(PIDS, { force: true });
+    for (const f of readdirSync(STATE))
+      if (/^chrome-/.test(f) ? !keep.includes(join(STATE, f)) : /^run-/.test(f) && !live.size) rmSync(join(STATE, f), { recursive: true, force: true });
+    const rest = entries().filter((e) => live.has(e.pgid));
+    if (rest.length) writeFileSync(PIDS, rest.map((e) => `${e.pgid} ${e.owner}\n`).join(""));
+    else rmSync(PIDS, { force: true });
   }
-  const c = verify(true);
+  const c = verify(!stale);
   c.lines.unshift(killed.length ? `killed process groups: ${killed.join(", ")}` : "nothing of the mock tool was running");
   return c;
 }
