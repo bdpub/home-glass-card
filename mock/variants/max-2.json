@@ -1,0 +1,5 @@
+{
+  "label": "At most 2 problems",
+  "about": "Example flag overlay: a card option changed for this variant only (Home's max_problems).",
+  "config": { "max_problems": 2 }
+}

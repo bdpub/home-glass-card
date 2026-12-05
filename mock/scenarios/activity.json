@@ -1,0 +1,53 @@
+{
+  "about": "The Activity log: air changes (rose sharply, back down), commands (applied, not applied), a plan in shadow mode, Winix Auto changes, a person's change, a purifier offline and back, lights.",
+  "title": "Activity",
+  "now": "2026-12-02T17:20",
+  "height": 1400,
+  "user": "Sam",
+  "config": {
+    "layout": "history", "mode": "log", "name": "Activity", "hours": 240,
+    "logs": [
+      { "entity": "input_text.purifier_living_room_log", "room": "Living Room", "device": "Purifier", "type": "purifier", "target": "fan.purifier_living_room" },
+      { "entity": "input_text.purifier_office_log", "room": "Office", "device": "Purifier", "type": "purifier", "target": "fan.purifier_office" },
+      { "entity": "input_text.purifier_bedroom_2_log", "room": "Bedroom 2", "device": "Purifier", "type": "purifier", "target": "fan.purifier_bedroom_2" },
+      { "entity": "input_text.purifier_kitchen_log", "room": "Kitchen", "device": "Purifier", "type": "purifier", "target": "fan.purifier_kitchen" },
+      { "entity": "input_text.light_front_door_log", "room": "Hallway", "device": "Front door", "type": "light", "target": "light.front_door" },
+      { "entity": "input_text.light_reading_lamp_log", "room": "Bedroom 2", "device": "Reading lamp", "type": "light", "target": "light.reading_lamp" }
+    ]
+  },
+  "logs": {
+    "input_text.purifier_living_room_log": [
+      { "t": "chg", "from": "Auto · Sleep speed", "to": "Auto · Low speed", "src": "winix_auto", "at": "@12:02" },
+      { "t": "cmd", "req": "turbo", "pm": 31, "op": "ge", "lim": 25, "ref": "EU", "by": "pm25_auto", "at": "@14:07" },
+      { "t": "chg", "from": "Auto · Low speed", "to": "Manual · Turbo", "src": "", "at": "@14:07:03" },
+      { "t": "cmd", "req": "auto", "pm": 8, "op": "lt", "lim": 10, "by": "pm25_auto", "at": "@14:52" },
+      { "t": "chg", "from": "Manual · Turbo", "to": "Auto · Low speed", "src": "", "at": "@14:52:04" },
+      { "t": "obs", "what": "voc", "dir": "up", "from": 31, "to": 427, "since": "@16:24", "also": [], "at": "@16:47" },
+      { "t": "plan", "req": "medium", "why": "voc_burst", "voc": 427, "base": 31, "by": "air_control", "mode": "shadow", "at": "@16:48" }
+    ],
+    "input_text.purifier_office_log": [
+      { "t": "chg", "from": "Auto · Low speed", "to": "Auto · High speed", "src": "winix_auto", "at": "@15:27" },
+      { "t": "chg", "from": "Auto · High speed", "to": "Auto · Medium speed", "src": "winix_auto", "at": "@15:39" },
+      { "t": "chg", "from": "Auto · Medium speed", "to": "Auto · Low speed", "src": "winix_auto", "at": "@16:10" },
+      { "t": "cmd", "req": "medium", "why": "voc_burst", "voc": 255, "base": 48, "by": "pm25_auto", "at": "@16:53" }
+    ],
+    "input_text.purifier_bedroom_2_log": [
+      { "t": "chg", "from": "Auto · Medium speed", "to": "Auto · Sleep speed", "src": "winix_auto", "at": "@11:00" },
+      { "t": "chg", "from": "Auto · Sleep speed", "to": "Manual · High speed", "src": "user", "who": "Sam", "at": "@13:15" },
+      { "t": "obs", "what": "voc", "dir": "down", "from": 210, "to": 60, "since": "@16:15", "at": "@16:40" },
+      { "t": "obs", "what": "voc", "dir": "up", "from": 48, "to": 425, "since": "@16:35", "also": ["Living Room"], "at": "@17:03" }
+    ],
+    "input_text.purifier_kitchen_log": [
+      { "t": "chg", "from": "Auto · Low speed", "to": "Offline", "src": "offline", "at": "@-1d 22:40" },
+      { "t": "chg", "from": "Offline", "to": "Auto · Low speed", "src": "online", "at": "@-1d 22:52" },
+      { "t": "chg", "from": "Auto · Low speed", "to": "Offline", "src": "offline", "at": "@15:58" }
+    ],
+    "input_text.light_front_door_log": [
+      { "t": "chg", "from": "off", "to": 100, "src": "outside", "scene": "Concentrate", "at": "@15:01" },
+      { "t": "chg", "from": 100, "to": "off", "src": "user", "who": "Sam", "at": "@15:41" }
+    ],
+    "input_text.light_reading_lamp_log": [
+      { "t": "chg", "from": "off", "to": 100, "src": "outside", "scene": "Read", "at": "@16:52" }
+    ]
+  }
+}

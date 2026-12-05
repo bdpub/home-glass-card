@@ -1,0 +1,6 @@
+{
+  "about": "The Activity log with an event's details sheet open (the Living Room Turbo command: decided, sent, confirmed).",
+  "extends": "activity",
+  "height": 1000,
+  "open": "[data-go^=\"event:input_text.purifier_living_room_log\"][aria-label*=\"Turbo\"]"
+}

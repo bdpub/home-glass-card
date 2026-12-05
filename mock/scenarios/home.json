@@ -1,0 +1,28 @@
+{
+  "about": "Home, all normal: no panel at all (dark cockpit), rooms, then Lights, Sunset and Weather.",
+  "title": "Home",
+  "now": "2026-12-02T11:25",
+  "height": 844,
+  "user": "Sam",
+  "rooms": [
+    { "name": "Living Room", "temperature": 70.6, "humidity": 47, "co2": 690, "pm25": 1, "voc": 96, "purifier": "on", "filter_life": 90, "change": [] },
+    { "name": "Office", "temperature": 69.4, "humidity": 45, "co2": 720, "pm25": 2, "voc": 88, "purifier": "on", "filter_life": 64, "change": [] },
+    { "name": "Bedroom 2", "temperature": 69.1, "humidity": 48, "co2": 640, "pm25": 0, "voc": 102, "purifier": "on", "filter_life": 81, "change": [] }
+  ],
+  "config": {
+    "layout": "home",
+    "status_path": "/air-quality",
+    "max_problems": 5,
+    "lights": { "entities": ["light.kitchen", "light.front_door", "light.couch"], "path": "/lights" },
+    "weather": "weather.home",
+    "sunset": "script.sunset"
+  },
+  "states": {
+    "light.kitchen": { "state": "on", "attributes": { "friendly_name": "Kitchen" } },
+    "light.front_door": { "state": "on", "attributes": { "friendly_name": "Front door" } },
+    "light.couch": { "state": "off", "attributes": { "friendly_name": "Couch" } },
+    "weather.home": { "state": "cloudy", "attributes": { "temperature": 41, "temperature_unit": "°F", "humidity": 86, "uv_index": 1, "pressure": 29.91, "pressure_unit": "inHg", "wind_bearing": 200, "wind_speed": 6, "wind_speed_unit": "mph" } },
+    "script.sunset": "off"
+  },
+  "forecast": { "temperature": 46, "templow": 37 }
+}
