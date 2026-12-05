@@ -43,7 +43,7 @@ export function matches(i: Item, f: Filter, metaOf: MetaOf): boolean {
   const r = describe(i);
   const m = metaFor(i, metaOf(i)); // an air observation is the room's air (type "air"), not its purifier
   if (f.room && slug(m.room) !== f.room) return false;
-  if (f.show === "problems" && !isProblem(i, r)) return false;
+  if (f.show === "problems" && !isProblem(i, r, m)) return false;
   if (f.show === "lights" && m.type !== "light") return false;
   if (f.show === "purifiers" && m.type !== "purifier") return false;
   // Changes: what was observed to change, a device's state or the air (a reading that rose sharply)

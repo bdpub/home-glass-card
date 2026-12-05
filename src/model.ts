@@ -111,6 +111,14 @@ const METRICS: Record<Key, MetricDef> = {
   voc: { key: "voc", label: "VOC", unit: "", level: (v) => (v >= 150 ? "caution" : "ok"), word: () => "high" },
 };
 
+/**
+ * The level of an air reading at a value, from the pinned thresholds above (one source for Home and the Activity
+ * log): CO₂ and PM2.5 can reach warning, VOC caution at most; NOx (and anything else) has no limit → "ok".
+ */
+export function readingLevel(key: string, v: number): "ok" | "caution" | "warning" {
+  return key === "co2" || key === "pm25" || key === "voc" ? (METRICS[key].level(v) as "ok" | "caution" | "warning") : "ok";
+}
+
 /** Readings flagged on their own line but kept out of the Status panel (chronic, not act-now). */
 const LINE_ONLY: Key[] = ["humidity"];
 

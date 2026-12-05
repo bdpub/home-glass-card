@@ -182,6 +182,15 @@ itself (e.g. storage wear): nothing is shown until one reaches `caution`; then a
 On the Home layout, `activity: {logs, show: problems, problems_path, problem_hours}` draws the Activity button only
 while a problem is unresolved (a command not applied, a device offline; default within 24 h).
 
+**Rows stand out by what they mean** (v0.25.0-beta.1, squint test). *Prominent:* an air rise past a limit, led by its
+level as on Home ("Caution: VOC rose sharply", Home's marker, the numbers in primary text; "Warning:" for CO₂ / PM2.5
+past their warning level), a command not applied or still waiting, a purifier going offline. The level comes from the
+same pinned thresholds as Home, applied to the reading the rise reached, and stays on the row (it's history).
+*Standard:* a rise within limits ("Within limits: PM2.5 rose sharply", no colour), our commands, a person's change to a
+purifier. *Quiet:* Winix Auto's own speed changes, lights, back online, "VOC back down" and plans: a small dot, what
+happened with its time, then place · cause in secondary text (the cause's source detail, e.g. "Hue app, Apple Home or
+Siri", is in the details sheet). VoiceOver hears every row's full sentence, a level first ("Caution: Air, Bedroom. …").
+
 **How long the previous state lasted** (v0.24.0-beta.4, purifier logs only): tapping a change or command row opens its
 details sheet, whose header says it directly under the place line: "Was High for 12 min, since 3:27 PM" ("since
 yesterday 11:40 PM"; VoiceOver: "12 minutes"). Rows stay as they were: what happened and why (owner: the line was

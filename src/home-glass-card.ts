@@ -260,7 +260,7 @@ class HomeGlassCard extends HTMLElement {
     const items = this.historyItems();
     if (a.show === "problems") {
       // dark cockpit: Home shows the log only while something is wrong
-      const p = openProblem(items, now, a.problem_hours ?? 24);
+      const p = openProblem(items, now, a.problem_hours ?? 24, this.metaOf());
       const to = a.problems_path ?? a.path;
       return p ? renderHistoryButton([p], now, a.name ?? "Activity log", to ? "path:" + to : "", undefined, this.metaOf()) : "";
     }
@@ -355,6 +355,7 @@ class HomeGlassCard extends HTMLElement {
     if (hass.user?.name) setMe(hass.user.name);
     if (!this.config || this.config.layout === "nav") return;
     if (this.config.layout === "history") {
+      this.classList.toggle("dark", !!hass.themes?.darkMode); // the Caution glyph's amber differs per theme
       const now = this.logsOf().map((l) => hass.states[l.entity]);
       const st = this.config.status ? hass.states[this.config.status] : undefined;
       if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {

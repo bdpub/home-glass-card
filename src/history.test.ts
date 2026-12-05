@@ -97,14 +97,25 @@ describe("activity log presentation", () => {
     ]);
   });
   test("timeline row: device · room first, time, what, why; a tap opens the event's details (read-only, no controls)", () => {
-    const [i] = pairEntries(parseEntries([{ s: JSON.stringify({ t: "chg", from: 40, to: "off", src: "outside" }), lc: 1_800_000_000 }]), 1_800_000_600_000);
-    const html = renderRow(i!, { room: "Hallway", device: "Front door", type: "light", entity: "light.hallway_front_door" });
+    // a person's change to a purifier: a standard row
+    const [i] = pairEntries(parseEntries([{ s: JSON.stringify({ t: "chg", from: "Auto · Low speed", to: "Manual · Turbo", src: "user", who: "Alex" }), lc: 1_800_000_000 }]), 1_800_000_600_000);
+    const html = renderRow(i!, { room: "Bedroom", device: "Purifier", type: "purifier", entity: "fan.winix_bedroom" });
     expect(html).toContain('data-go="event:|1800000000000|chg"');
     expect(html).not.toContain("more-info");
-    expect(html).toContain('<span class="pl">Front door · Hallway</span>');
-    expect(html).toContain('mdi:lightbulb-outline');
-    expect(html).toContain('aria-label="Front door · Hallway. Turned off. Hue app, Apple Home or Siri.');
-
+    expect(html).toContain('<span class="pl">Purifier · Bedroom</span>');
+    expect(html).toContain('mdi:air-purifier');
+    expect(html).toContain('aria-label="Purifier · Bedroom. Auto · Low speed to Manual · Turbo. Alex in Home Assistant.');
+  });
+  test("a light row is a quiet annotation: dot, what and time, then place · cause; the source detail is in the sheet", () => {
+    const [i] = pairEntries(parseEntries([{ s: JSON.stringify({ t: "chg", from: 40, to: "off", src: "outside", scene: "Read" }), lc: 1_800_000_000 }]), 1_800_000_600_000);
+    const m = { room: "Hallway", device: "Front door", type: "light", entity: "light.hallway_front_door" };
+    const html = renderRow(i!, m);
+    expect(html).toContain('<li class="ev quiet"><button class="evb" data-go="event:|1800000000000|chg"');
+    expect(html).toContain('<span class="mk" aria-hidden="true"></span>'); // a dot, no device icon
+    expect(html).toContain('<span class="c"><span class="seg">Front door · Hallway</span></span>'); // "Hue app, Apple Home or Siri" moved to the sheet
+    expect(html).toContain('aria-label="Front door · Hallway. Turned off. Hue app, Apple Home or Siri.'); // VoiceOver: the full sentence
+    expect(html).not.toContain("opacity");
+    expect(renderEventSheet(i!, m, 1_800_000_600_000)).toContain("Hue app, Apple Home or Siri");
   });
   test("summary reads as sentences", () => {
     const T0 = 1_800_000_000;

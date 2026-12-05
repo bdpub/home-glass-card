@@ -156,16 +156,17 @@ describe("Activity: an air observation (obs) row", () => {
     expect(items.find((i) => i.kind === "cmd")).toMatchObject({ status: "applied" });
     expect(parseEntries([at({ t: "obs", what: "voc" }, T)])).toEqual([]); // no numbers: not one of ours
   });
-  test("the event leads the main line in words; the numbers and when are the detail line", () => {
-    expect(row(o)).toMatchObject({ flag: "", what: "VOC rose sharply", cause: { text: `130 → 485 since ${t(at1054)}, also in Living Room` } });
+  test("the event leads the main line in words, with its level as on Home; the numbers and when are the detail line", () => {
+    expect(row(o)).toMatchObject({ flag: "Caution", level: "caution", what: "VOC rose sharply", cause: { text: `130 → 485 since ${t(at1054)}, also in Living Room` } });
     const html = renderRow(o, meta);
     expect(html).toContain('<span class="pl">Air · Bedroom</span>');
-    expect(html).toContain('<span class="w"><span class="what">VOC rose sharply</span></span>');
-    expect(html).toContain('icon="mdi:air-filter"');
-    expect(html).toContain(`aria-label="Air · Bedroom. VOC rose sharply. 130 to 485 since ${t(at1054)}, also in Living Room. ${t(T)}. Details"`);
+    expect(html).toContain('<span class="w"><span class="lead normal">Caution:</span> <span class="what">VOC rose sharply</span></span>');
+    expect(html).toContain(`aria-label="Caution: Air, Bedroom. VOC rose sharply. 130 to 485 since ${t(at1054)}, also in Living Room. ${t(T)}. Details"`);
     expect(renderRow(o, meta, false)).toContain('<span class="pl">Air</span>');
     const pm = pairEntries(parseEntries([at({ t: "obs", what: "pm25", dir: "up", from: 0, to: 12, since: at1054, also: [], at: T }, T)], "ar"), now)[0]!;
     expect(row(pm).what + " · " + row(pm).cause.text).toBe(`PM2.5 rose sharply · 0 → 12 µg/m³ since ${t(at1054)}`);
+    expect(row(pm)).toMatchObject({ flag: "Within limits" });
+    expect(row(pm).level).toBeUndefined();
   });
   test("tapping opens the read-only details: before and observed", () => {
     expect(eventRecords(o).map((r) => [r.kind, r.text, r.note])).toEqual([
@@ -173,7 +174,7 @@ describe("Activity: an air observation (obs) row", () => {
       ["Observed", "VOC rose sharply: 130 → 485", "Also in Living Room"],
     ]);
     const sheet = renderEventSheet(o, meta, now);
-    expect(sheet).toContain('<h2 id="sh-t" tabindex="-1">VOC rose sharply</h2>');
+    expect(sheet).toContain('<h2 id="sh-t" tabindex="-1">Caution: VOC rose sharply</h2>');
     expect(sheet).not.toMatch(/<(input|select)|data-go="(run|more-info)/);
   });
   test("filters: Changes and Everything show it; Problems, Purifiers and Lights don't; search finds it", () => {
@@ -184,7 +185,7 @@ describe("Activity: an air observation (obs) row", () => {
   test("a purifier's Status tile never explains its state with the air", () => {
     const html = renderHistoryButton(items, now, "Activity log", "path:/x", { text: "On · Manual · Medium speed", on: true });
     expect(html).not.toContain("rose sharply");
-    expect(summary([o], now, () => meta)).toBe(`Air · Bedroom. VOC rose sharply. 130 to 485 since ${t(at1054)}, also in Living Room. 10 min ago`);
+    expect(summary([o], now, () => meta)).toBe(`Air · Bedroom. Caution: VOC rose sharply. 130 to 485 since ${t(at1054)}, also in Living Room. 10 min ago`);
   });
 });
 
@@ -205,10 +206,11 @@ describe("Activity: the return to normal (dir down, ISA-18.2 style)", () => {
   test("parsed as its own observation, newest first after its rise; never paired", () => {
     expect(items.map((i) => [i.kind, row(i).what])).toEqual([["obs", "VOC back down"], ["obs", "VOC rose sharply"]]);
   });
-  test("the row: Air · room, main line in words, detail with the duration; VoiceOver reads the arrow as to", () => {
+  test("the row: a quiet annotation (good news), Air · room · numbers · duration kept whole; VoiceOver reads the arrow as to", () => {
     expect(row(d)).toMatchObject({ flag: "", what: "VOC back down", cause: { text: "485 → 160 · lasted 52 min" } });
     const html = renderRow(d, meta);
-    expect(html).toContain('<span class="pl">Air · Bedroom</span>');
+    expect(html).toContain('<li class="ev quiet">');
+    expect(html).toContain('<span class="c"><span class="seg">Air · Bedroom</span> · <span class="seg">485 → 160</span> · <span class="seg">lasted 52 min</span></span>');
     expect(html).toContain('<span class="w"><span class="what">VOC back down</span></span>');
     expect(html).toContain(`aria-label="Air · Bedroom. VOC back down. 485 to 160 · lasted 52 min. ${t(end)}. Details"`);
   });

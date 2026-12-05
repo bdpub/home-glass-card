@@ -1,5 +1,6 @@
-import { clock, duration, durationSpoken, esc } from "./util";
+import { chem, clock, duration, durationSpoken, esc } from "./util";
 import { backDown, downLine, lasted, obsLine, readingLabel, readingUnit, rose } from "./air-change";
+import { readingLevel } from "./model";
 export { clock };
 // layout: history — an append-only event log kept in a text helper (each value = one JSON entry; the helper's
 // recorded history is the log). Data and presentation are separate: entries hold facts only (what was asked,
@@ -372,6 +373,7 @@ export interface Row {
   note: string; // "applied in 2 s", ""
   tag?: string; // a small label beside the status, e.g. "Shadow mode" (repeats what the words say; never alone)
   was?: Was; // the state the device left and how long it had lasted: "Was High for 12 min" (rows only)
+  level?: "caution" | "warning"; // an air rise past a limit (from the pinned thresholds on its `to`; presentation only)
   time: number;
   source?: string;
 }
@@ -438,8 +440,13 @@ export function describe(i: Item): Row {
   if (i.kind === "obs") {
     // an observation of the air: what happened leads ("VOC rose sharply", "VOC back down"); the numbers and when
     // (or how long it lasted) are the detail line
+    // A rise is worded with its level, as on Home: "Caution: VOC rose sharply" (past a limit, every time: it's history),
+    // "Within limits: VOC rose sharply" (no colour). A return to normal needs no level: the words say it.
     const o = i.entry;
-    return { tone: "normal", flag: "", what: obsWhat(o), cause: { kind: "reading", label: "Air", text: obsDetail(o) }, by: "", note: "", time: o.time, source: o.source };
+    const lvl = o.dir === "up" ? readingLevel(o.what, o.to) : undefined;
+    const flag = lvl === "warning" ? "Warning" : lvl === "caution" ? "Caution" : lvl === "ok" ? "Within limits" : "";
+    const level = lvl === "warning" || lvl === "caution" ? lvl : undefined;
+    return { tone: "normal", flag, what: obsWhat(o), cause: { kind: "reading", label: "Air", text: obsDetail(o) }, by: "", note: "", time: o.time, source: o.source, ...(level ? { level } : {}) };
   }
   if (i.kind === "plan") {
     const p = i.entry;
@@ -464,17 +471,22 @@ export function describe(i: Item): Row {
 }
 
 /** A problem: a command that wasn't applied, or the device dropping off the network. */
-export const isProblem = (i: Item, r: Row = describe(i)) => r.tone === "alert" || (i.kind === "chg" && i.entry.to === "Offline");
+/**
+ * A problem: a command that wasn't applied, or a device dropping off the network where that stands out (the tiers:
+ * a purifier offline is prominent; a light going offline, e.g. at a wall switch, is quiet and not a problem).
+ */
+export const isProblem = (i: Item, r: Row = describe(i), m: Meta = NO_META) =>
+  r.tone === "alert" || (i.kind === "chg" && i.entry.to === "Offline" && tierOf(i, m, r) === "prominent");
 
 /**
  * The newest problem still unresolved (within `hours`), or undefined. A not-applied command is resolved by a later
  * applied command from the same source; going offline by any later change from that source.
  */
-export function openProblem(items: Item[], now: number, hours = 24): Item | undefined {
+export function openProblem(items: Item[], now: number, hours = 24, metaOf: MetaOf = noMeta): Item | undefined {
   const t = (i: Item) => describe(i).time;
   for (const p of items) {
     if (now - t(p) > hours * 3600e3) break; // items are newest first
-    if (!isProblem(p)) continue;
+    if (!isProblem(p, describe(p), metaOf(p))) continue;
     const later = items.filter((i) => i.entry.source === p.entry.source && t(i) > t(p));
     const offline = p.kind === "chg";
     const fixed = later.some((i) => (offline ? i.kind === "chg" : i.kind === "cmd" && !!i.result));
@@ -570,6 +582,29 @@ export const historyCss = `
   .ev .w .what { font-weight: 400; } /* one bold line per row: the device; the change reads as its state */
   .ev.plan .w .what { color: var(--secondary-text-color); }
   .ev .c, .ev .b { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
+  /* tiers (option C): prominent rows lead with their level and stand out; quiet rows recede into annotations */
+  .ev.prom .w { font-size: 17px; line-height: 24px; }
+  .ev.prom .w .what { font-weight: 600; }
+  .ev.prom .lead { font-weight: 700; }
+  .ev.prom.air .c { font-size: 16px; line-height: 22px; color: var(--primary-text-color); } /* the numbers */
+  .ev.prom.caution .mk, .ev.prom.warning .mk { width: 36px; height: 36px; margin-left: -2px; border: 0; --mdc-icon-size: 22px; }
+  /* Home's Caution / Warning marker, opaque so the rail doesn't show through; light-mode amber darkened for 3:1 */
+  .ev.prom.caution .mk { background: color-mix(in srgb, var(--warning-color, #ffa600) 20%, var(--ha-card-background, var(--card-background-color)));
+                         color: var(--hgc-caution-glyph, #b26b00); }
+  .ev.prom.warning .mk { background: color-mix(in srgb, var(--error-color, #db4437) 16%, var(--ha-card-background, var(--card-background-color)));
+                         color: var(--error-color); }
+  :host(.dark) { --hgc-caution-glyph: var(--warning-color, #ffa600); }
+  /* the rail repeats the word, from the marker down (the row's top padding keeps the plain rail) */
+  .ev.prom.caution::before { background: linear-gradient(var(--divider-color) 8px, var(--hgc-caution-glyph, #b26b00) 8px); }
+  .ev.prom.warning::before { background: linear-gradient(var(--divider-color) 8px, var(--error-color) 8px); }
+  .ev.quiet .evb { padding-top: 4px; padding-bottom: 4px; min-height: 44px; align-content: center; }
+  .ev.quiet .mk { grid-row: 1 / span 2; width: 10px; height: 10px; margin: 5px 11px 0; border: 0; border-radius: 50%; background: var(--secondary-text-color); }
+  .ev.quiet .top { align-items: baseline; }
+  .ev.quiet .w, .ev.quiet .what, .ev.quiet .tm { font-size: 14px; line-height: 20px; font-weight: 400; color: var(--secondary-text-color); }
+  .ev.quiet .c { font-size: 13px; line-height: 18px; color: var(--secondary-text-color); }
+  .ev.quiet .chev { --mdc-icon-size: 18px; }
+  .ev .seg { white-space: nowrap; }
+  .sub2 { font-size: .72em; position: relative; top: .22em; line-height: 0; margin-left: .03em; }
   .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
   .empty { padding: 16px; margin: 0; color: var(--secondary-text-color); }
 `;
@@ -583,7 +618,9 @@ export const flagHtml = (r: Row) => (r.flag ? `<span class="lead ${r.tone}">${es
 
 /** The marker on the rail: what kind of device, and (for lights) on or off; problems get an alert sign. */
 export function markerIcon(r: Row, m: Meta): string {
+  if (r.level) return r.level === "warning" ? "mdi:alert" : "mdi:alert-circle-outline"; // Home's level markers
   if (r.tone === "alert") return "mdi:alert-outline";
+  if (r.what === "Went offline") return "mdi:wifi-off";
   if (r.cause.kind === "reading") return "mdi:air-filter"; // the air, not the device whose log it is in
   if (m.type === "light") return /^(Turned off|Went offline)/.test(r.what) ? "mdi:lightbulb-outline" : "mdi:lightbulb";
   if (m.type === "purifier") return "mdi:air-purifier";
@@ -641,30 +678,72 @@ export const itemKey = (i: Item) => `${i.entry.source ?? ""}|${i.entry.time}|${i
  * One event on the timeline: device · room and the time, what changed (flag first), why, who asked · result.
  * A tap opens the event's details: every record behind it, read-only.
  */
+/**
+ * How much a row stands out (squint test; the Activity log's option C, owner 2026-12-04):
+ *  prominent: the air rose past a limit (Caution; Warning for CO₂ / PM2.5), a command not applied or still waiting,
+ *             a purifier going offline: what someone should notice, the same things that light Home's panel;
+ *  standard:  a rise within limits, our commands, a person's change to a purifier;
+ *  quiet:     Winix Auto's own speed changes, lights, back online, "back down", plans (their own annotation).
+ */
+export type Tier = "prominent" | "standard" | "quiet";
+export function tierOf(i: Item, m: Meta, r: Row = describe(i)): Tier {
+  if (i.kind === "plan") return "quiet";
+  if (r.level || r.tone === "alert" || r.tone === "waiting") return "prominent";
+  if (i.kind === "obs") return i.entry.dir === "down" ? "quiet" : "standard";
+  if (i.kind === "cmd") return "standard";
+  const c = i.entry;
+  if (m.type === "light") return "quiet"; // the person who turned it on knows; a bulb at a wall switch goes offline daily
+  if (c.to === "Offline") return "prominent";
+  if (c.from === "Offline") return "quiet"; // back online: good news
+  return causeOf(c).kind === "auto" ? "quiet" : "standard";
+}
+
+/** A quiet row's detail: the cause without its source detail ("Scene Read", not "… · Hue app, Apple Home or Siri"); the sheet keeps it. */
+const shortCause = (r: Row) => (r.cause.kind === "outside" ? r.cause.text.replace(/(?:^| · )Hue app, Apple Home or Siri$/, "") : r.cause.text);
+/** " · "-joined parts, each kept on one line ("lasted 25 min" never breaks); a long part may still wrap. */
+const segs = (place: string, detail: string) =>
+  [place, ...(detail ? detail.split(" · ") : [])].filter(Boolean).map((p) => (p.length <= 28 ? `<span class="seg">${esc(p)}</span>` : esc(p))).join(" · ");
+
 export function renderRow(i: Item, m: Meta, withRoom = true): string {
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
+  const tier = tierOf(i, m, r);
   // how long the previous state lasted is in the details sheet's header, not on the row (owner, after beta.3: "the
   // line's getting a little crowded")
-  const spoken = [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
+  // an air level leads what VoiceOver hears, as on Home: "Caution: Air, Bedroom. VOC rose sharply. …"
+  const spoken = (
+    r.level
+      ? [`${r.flag}: ${place.replace(/ · /g, ", ")}`, r.what, r.cause.text, clock(r.time)]
+      : [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)]
+  ).filter(Boolean).join(". ").replace(/ → /g, " to ").replace(/₂/g, "2");
   if (r.tone === "plan") {
     // squint test: what didn't happen is an annotation on the timeline, not an event: a small dashed dot and two
     // quiet lines ("Not sent: Turbo [Shadow mode]" · where and why); still in words, details a tap away
     const tag = r.tag ? ` <span class="pill">${esc(r.tag)}</span>` : "";
-    const sub = [place, r.cause.text].filter(Boolean).join(" · ");
+    const sub = segs(place, r.cause.text); // "427 (usual 31)" stays together, as on quiet rows
     // the "Shadow mode" label says nothing was sent (owner, 2026-12-03); without one, the words say it. VoiceOver
     // always hears "Not sent" (the spoken label leads with it).
     const lead = r.tag ? "" : flagHtml(r);
-    return `<li class="ev plan note"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w">${lead}<span class="what">${esc(r.what)}</span>${tag}</span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${esc(sub)}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
+    return `<li class="ev plan note"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w">${lead}<span class="what">${esc(r.what)}</span>${tag}</span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
+  }
+  if (tier === "quiet") {
+    // an annotation: a small solid dot, what happened with its time, then place · cause, all quiet (never opacity);
+    // the full sentence is still what VoiceOver hears
+    const go = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">`;
+    const sub = segs(place, shortCause(r));
+    return `<li class="ev quiet">${go}<span class="mk" aria-hidden="true"></span><span class="top"><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span><span class="tm">${esc(
+      clock(r.time),
+    )}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
   }
   const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(
     clock(r.time),
-  )}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${
+  )}</span></span><span class="w">${flagHtml(r)}<span class="what">${chem(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${
     b ? `<span class="b">${esc(b)}</span>` : ""
   }`;
   const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
-  return `<li class="ev ${r.tone}">${row}</li>`;
+  const cls = ["ev", r.tone, tier === "prominent" ? "prom" : "", r.level ?? "", i.kind === "obs" ? "air" : ""].filter(Boolean).join(" ");
+  return `<li class="${cls}">${row}</li>`;
 }
 
 /** "Today · December 2", "Yesterday · December 1", "Monday · November 30". */

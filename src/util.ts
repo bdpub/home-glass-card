@@ -21,3 +21,7 @@ export function durationSpoken(ms: number): string {
   if (h >= 48) return [n(Math.floor(h / 24), "day"), h % 24 ? n(h % 24, "hour") : ""].filter(Boolean).join(" ");
   return [n(h, "hour"), m % 60 ? n(m % 60, "minute") : ""].filter(Boolean).join(" ");
 }
+/** "CO₂" with the subscript drawn from the font's own "2": HA's font lacks U+2082, so iOS borrows a misaligned glyph. */
+export const chem = (t: string) => esc(t).replace(/₂/g, `<span class="sub2">2</span>`);
+/** Screen readers get a predictable "CO2". */
+export const spoken = (t: string) => t.replace(/₂/g, "2");

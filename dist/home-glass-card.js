@@ -24,6 +24,8 @@ function durationSpoken(ms) {
     return [n(Math.floor(h / 24), "day"), h % 24 ? n(h % 24, "hour") : ""].filter(Boolean).join(" ");
   return [n(h, "hour"), m % 60 ? n(m % 60, "minute") : ""].filter(Boolean).join(" ");
 }
+var chem = (t) => esc(t).replace(/₂/g, `<span class="sub2">2</span>`);
+var spoken = (t) => t.replace(/₂/g, "2");
 
 // src/air-change.ts
 var READINGS = {
@@ -115,6 +117,9 @@ var METRICS = {
   humidity: { key: "humidity", label: "Humidity", unit: "%", level: (v) => v < 30 || v > 50 ? "caution" : "ok", word: (v) => v < 30 ? "low" : "high" },
   voc: { key: "voc", label: "VOC", unit: "", level: (v) => v >= 150 ? "caution" : "ok", word: () => "high" }
 };
+function readingLevel(key, v) {
+  return key === "co2" || key === "pm25" || key === "voc" ? METRICS[key].level(v) : "ok";
+}
 var LINE_ONLY = ["humidity"];
 var PRIMARY = ["co2", "pm25"];
 var SECONDARY = ["temperature", "humidity", "voc"];
@@ -486,8 +491,6 @@ var homeCss = `
   a.src .ar { margin-left: auto; color: var(--secondary-text-color); font-size: 16px; }
   a.src:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 `;
-var chem = (t) => esc(t).replace(/₂/g, `<span class="sub2">2</span>`);
-var spoken = (t) => t.replace(/₂/g, "2");
 var icon = (name, cls = "") => `<span class="ic ${cls}"><ha-icon icon="${name}"></ha-icon></span>`;
 var SECTION = {
   warning: { glyph: "▲", word: "Warning" },
@@ -991,7 +994,10 @@ var obsDetail = (o) => o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.w
 function describe(i) {
   if (i.kind === "obs") {
     const o = i.entry;
-    return { tone: "normal", flag: "", what: obsWhat(o), cause: { kind: "reading", label: "Air", text: obsDetail(o) }, by: "", note: "", time: o.time, source: o.source };
+    const lvl = o.dir === "up" ? readingLevel(o.what, o.to) : undefined;
+    const flag = lvl === "warning" ? "Warning" : lvl === "caution" ? "Caution" : lvl === "ok" ? "Within limits" : "";
+    const level = lvl === "warning" || lvl === "caution" ? lvl : undefined;
+    return { tone: "normal", flag, what: obsWhat(o), cause: { kind: "reading", label: "Air", text: obsDetail(o) }, by: "", note: "", time: o.time, source: o.source, ...level ? { level } : {} };
   }
   if (i.kind === "plan") {
     const p = i.entry;
@@ -1012,13 +1018,13 @@ function describe(i) {
   }
   return i.status === "waiting" ? { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source } : { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
 }
-var isProblem = (i, r = describe(i)) => r.tone === "alert" || i.kind === "chg" && i.entry.to === "Offline";
-function openProblem(items, now, hours = 24) {
+var isProblem = (i, r = describe(i), m = NO_META) => r.tone === "alert" || i.kind === "chg" && i.entry.to === "Offline" && tierOf(i, m, r) === "prominent";
+function openProblem(items, now, hours = 24, metaOf = noMeta) {
   const t = (i) => describe(i).time;
   for (const p of items) {
     if (now - t(p) > hours * 3600000)
       break;
-    if (!isProblem(p))
+    if (!isProblem(p, describe(p), metaOf(p)))
       continue;
     const later = items.filter((i) => i.entry.source === p.entry.source && t(i) > t(p));
     const offline = p.kind === "chg";
@@ -1102,13 +1108,40 @@ var historyCss = `
   .ev .w .what { font-weight: 400; } /* one bold line per row: the device; the change reads as its state */
   .ev.plan .w .what { color: var(--secondary-text-color); }
   .ev .c, .ev .b { grid-column: 2; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
+  /* tiers (option C): prominent rows lead with their level and stand out; quiet rows recede into annotations */
+  .ev.prom .w { font-size: 17px; line-height: 24px; }
+  .ev.prom .w .what { font-weight: 600; }
+  .ev.prom .lead { font-weight: 700; }
+  .ev.prom.air .c { font-size: 16px; line-height: 22px; color: var(--primary-text-color); } /* the numbers */
+  .ev.prom.caution .mk, .ev.prom.warning .mk { width: 36px; height: 36px; margin-left: -2px; border: 0; --mdc-icon-size: 22px; }
+  /* Home's Caution / Warning marker, opaque so the rail doesn't show through; light-mode amber darkened for 3:1 */
+  .ev.prom.caution .mk { background: color-mix(in srgb, var(--warning-color, #ffa600) 20%, var(--ha-card-background, var(--card-background-color)));
+                         color: var(--hgc-caution-glyph, #b26b00); }
+  .ev.prom.warning .mk { background: color-mix(in srgb, var(--error-color, #db4437) 16%, var(--ha-card-background, var(--card-background-color)));
+                         color: var(--error-color); }
+  :host(.dark) { --hgc-caution-glyph: var(--warning-color, #ffa600); }
+  /* the rail repeats the word, from the marker down (the row's top padding keeps the plain rail) */
+  .ev.prom.caution::before { background: linear-gradient(var(--divider-color) 8px, var(--hgc-caution-glyph, #b26b00) 8px); }
+  .ev.prom.warning::before { background: linear-gradient(var(--divider-color) 8px, var(--error-color) 8px); }
+  .ev.quiet .evb { padding-top: 4px; padding-bottom: 4px; min-height: 44px; align-content: center; }
+  .ev.quiet .mk { grid-row: 1 / span 2; width: 10px; height: 10px; margin: 5px 11px 0; border: 0; border-radius: 50%; background: var(--secondary-text-color); }
+  .ev.quiet .top { align-items: baseline; }
+  .ev.quiet .w, .ev.quiet .what, .ev.quiet .tm { font-size: 14px; line-height: 20px; font-weight: 400; color: var(--secondary-text-color); }
+  .ev.quiet .c { font-size: 13px; line-height: 18px; color: var(--secondary-text-color); }
+  .ev.quiet .chev { --mdc-icon-size: 18px; }
+  .ev .seg { white-space: nowrap; }
+  .sub2 { font-size: .72em; position: relative; top: .22em; line-height: 0; margin-left: .03em; }
   .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
   .empty { padding: 16px; margin: 0; color: var(--secondary-text-color); }
 `;
 var flagHtml = (r) => r.flag ? `<span class="lead ${r.tone}">${esc(r.flag)}:</span> ` : "";
 function markerIcon(r, m) {
+  if (r.level)
+    return r.level === "warning" ? "mdi:alert" : "mdi:alert-circle-outline";
   if (r.tone === "alert")
     return "mdi:alert-outline";
+  if (r.what === "Went offline")
+    return "mdi:wifi-off";
   if (r.cause.kind === "reading")
     return "mdi:air-filter";
   if (m.type === "light")
@@ -1142,20 +1175,47 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
   return `<button class="hb ${r?.tone ?? ""}" data-go="${esc(go)}" aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${r?.tone === "alert" ? "mdi:alert-outline" : "mdi:history"}"></ha-icon></span><span class="tx">${body}</span></button>`;
 }
 var itemKey = (i) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
+function tierOf(i, m, r = describe(i)) {
+  if (i.kind === "plan")
+    return "quiet";
+  if (r.level || r.tone === "alert" || r.tone === "waiting")
+    return "prominent";
+  if (i.kind === "obs")
+    return i.entry.dir === "down" ? "quiet" : "standard";
+  if (i.kind === "cmd")
+    return "standard";
+  const c = i.entry;
+  if (m.type === "light")
+    return "quiet";
+  if (c.to === "Offline")
+    return "prominent";
+  if (c.from === "Offline")
+    return "quiet";
+  return causeOf(c).kind === "auto" ? "quiet" : "standard";
+}
+var shortCause = (r) => r.cause.kind === "outside" ? r.cause.text.replace(/(?:^| · )Hue app, Apple Home or Siri$/, "") : r.cause.text;
+var segs = (place, detail) => [place, ...detail ? detail.split(" · ") : []].filter(Boolean).map((p) => p.length <= 28 ? `<span class="seg">${esc(p)}</span>` : esc(p)).join(" · ");
 function renderRow(i, m, withRoom = true) {
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
-  const spoken = [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)].filter(Boolean).join(". ").replace(/ → /g, " to ");
+  const tier = tierOf(i, m, r);
+  const spoken = (r.level ? [`${r.flag}: ${place.replace(/ · /g, ", ")}`, r.what, r.cause.text, clock(r.time)] : [place, r.flag, r.what, r.tag, r.cause.text, b, clock(r.time)]).filter(Boolean).join(". ").replace(/ → /g, " to ").replace(/₂/g, "2");
   if (r.tone === "plan") {
     const tag = r.tag ? ` <span class="pill">${esc(r.tag)}</span>` : "";
-    const sub = [place, r.cause.text].filter(Boolean).join(" · ");
+    const sub = segs(place, r.cause.text);
     const lead = r.tag ? "" : flagHtml(r);
-    return `<li class="ev plan note"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w">${lead}<span class="what">${esc(r.what)}</span>${tag}</span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${esc(sub)}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
+    return `<li class="ev plan note"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w">${lead}<span class="what">${esc(r.what)}</span>${tag}</span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
   }
-  const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(clock(r.time))}</span></span><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${b ? `<span class="b">${esc(b)}</span>` : ""}`;
+  if (tier === "quiet") {
+    const go = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">`;
+    const sub = segs(place, shortCause(r));
+    return `<li class="ev quiet">${go}<span class="mk" aria-hidden="true"></span><span class="top"><span class="w">${flagHtml(r)}<span class="what">${esc(r.what)}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
+  }
+  const inner = `<span class="mk" aria-hidden="true"><ha-icon icon="${markerIcon(r, m)}"></ha-icon></span><span class="top"><span class="pl">${esc(place)}</span><span class="tm">${esc(clock(r.time))}</span></span><span class="w">${flagHtml(r)}<span class="what">${chem(r.what)}</span></span>${r.cause.text ? `<span class="c">${esc(r.cause.text)}</span>` : ""}${b ? `<span class="b">${esc(b)}</span>` : ""}`;
   const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
-  return `<li class="ev ${r.tone}">${row}</li>`;
+  const cls = ["ev", r.tone, tier === "prominent" ? "prom" : "", r.level ?? "", i.kind === "obs" ? "air" : ""].filter(Boolean).join(" ");
+  return `<li class="${cls}">${row}</li>`;
 }
 function dayHeading(ms, now) {
   const date = new Date(ms).toLocaleDateString([], { month: "long", day: "numeric" });
@@ -1315,7 +1375,7 @@ function matches(i, f, metaOf) {
   const m = metaFor(i, metaOf(i));
   if (f.room && slug(m.room) !== f.room)
     return false;
-  if (f.show === "problems" && !isProblem(i, r))
+  if (f.show === "problems" && !isProblem(i, r, m))
     return false;
   if (f.show === "lights" && m.type !== "light")
     return false;
@@ -1597,7 +1657,7 @@ class HomeGlassCard extends HTMLElement {
     const now = Date.now();
     const items = this.historyItems();
     if (a.show === "problems") {
-      const p = openProblem(items, now, a.problem_hours ?? 24);
+      const p = openProblem(items, now, a.problem_hours ?? 24, this.metaOf());
       const to = a.problems_path ?? a.path;
       return p ? renderHistoryButton([p], now, a.name ?? "Activity log", to ? "path:" + to : "", undefined, this.metaOf()) : "";
     }
@@ -1700,6 +1760,7 @@ class HomeGlassCard extends HTMLElement {
     if (!this.config || this.config.layout === "nav")
       return;
     if (this.config.layout === "history") {
+      this.classList.toggle("dark", !!hass.themes?.darkMode);
       const now = this.logsOf().map((l) => hass.states[l.entity]);
       const st = this.config.status ? hass.states[this.config.status] : undefined;
       if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {
