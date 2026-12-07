@@ -33,7 +33,8 @@ describe("tier per row type", () => {
     ["air rise past a limit", one(obs("voc", 48, 425)), purifier, "prominent"],
     ["air rise within limits", one(obs("pm25", 0, 12)), purifier, "standard"],
     ["air back down", one(obs("voc", 425, 60, "down")), purifier, "quiet"],
-    ["command not applied", one({ t: "cmd", req: "turbo", pm: 30, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }), purifier, "prominent"],
+    ["command not applied", pairEntries(parseEntries([at({ t: "cmd", req: "turbo", pm: 30, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }), at({ t: "chg", from: "Auto · Low speed", to: "Manual · Low speed", src: "winix_unit" }, 6)], "br"), now)[0]!, purifier, "prominent"],
+    ["command not confirmed (no report, only the echo or nothing): quiet, not red", one({ t: "cmd", req: "turbo", pm: 30, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }), purifier, "quiet"],
     ["purifier went offline", one(chg("Auto · Low speed", "Offline", "offline")), purifier, "prominent"],
     ["purifier back online", one(chg("Offline", "Auto · Low speed", "online")), purifier, "quiet"],
     ["Winix Auto speed change", one(chg("Auto · Low speed", "Auto · Medium speed", "winix_auto")), purifier, "quiet"],
@@ -45,7 +46,7 @@ describe("tier per row type", () => {
   ];
   for (const [name, item, m, tier] of cases) test(`${name}: ${tier}`, () => expect(tierOf(item, m)).toBe(tier));
   test("our applied command: standard; still waiting: prominent", () => {
-    const applied = pairEntries(parseEntries([at({ t: "cmd", req: "medium", why: "odor", odor: 2, by: "air_control" }), at(chg("Auto · Low speed", "Manual · Medium speed", ""), 2)], "br"), now)[0]!;
+    const applied = pairEntries(parseEntries([at({ t: "cmd", req: "medium", why: "odor", odor: 2, by: "air_control" }), at(chg("Auto · Low speed", "Manual · Medium speed", ""), 5)], "br"), now)[0]!;
     expect(tierOf(applied, purifier)).toBe("standard");
     const waiting = pairEntries(parseEntries([at({ t: "cmd", req: "medium", why: "odor", odor: 2, by: "air_control" })], "br"), (T + 60) * 1000)[0]!;
     expect(tierOf(waiting, purifier)).toBe("prominent");

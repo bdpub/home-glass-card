@@ -25,6 +25,12 @@ export { clock };
 //            An observation of the air, not of a device: it stands alone, never pairs with a command)
 //            {"t":"obs","what":"voc","dir":"down","from":<peak>,"to":<at end>,"since":<rise start>,"at":<end>}
 //            (the same rise back to normal, by decay: "VOC back down · 485 → 160 · lasted 52 min")
+//   trc:     {"t":"trc","cid":"…","req":3,"ok":3,"ms":1210,"rep_ms":5500,"got":"manual/low","v":"…","at":…} (+ err, or
+//            "req":0,"none":1): Winix's servers for one command (Air control, later beta); joined to its command by cid
+//   start:   {"t":"start","by":"air_control","v":{"ha":"…","air_control":"…","winix":"…","card":"…"},"at":…}: the versions
+//            that ran from then on. Neither is a row of the list; the story sheet uses them.
+// Optional ids (Air control 0.10.0-beta.4 on): cid (the call's context), st (the story's first row), n (attempt), and
+// on a change opt:1 / state_source ("optimistic" | "poll"): used when present, never required.
 // "at" (epoch seconds) only makes consecutive identical entries distinct; the event time is the recorded time.
 
 export interface RawState {
@@ -34,24 +40,31 @@ export interface RawState {
 }
 
 // `source` (e.g. "Living Room purifier") is presentation context added when several logs are merged; not stored.
+// `raw`: the row as recorded (the story sheet's Details); `ss`: a change's state source when the row says it
+// ("optimistic": Home Assistant's own display right after a command; "poll": the purifier's report)
 export type Entry =
-  | { kind: "cmd"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string }
-  | { kind: "chg"; time: number; from: string; to: string; why: string; src?: string; who?: string; name?: string; scene?: string; source?: string; stretch?: Stretch; blip?: "out" | "back" }
-  | { kind: "plan"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string }
-  | { kind: "obs"; time: number; what: string; dir: string; from: number; to: number; since?: number; end?: number; also: string[]; source?: string };
+  | { kind: "cmd"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string; raw?: string }
+  | { kind: "chg"; time: number; from: string; to: string; why: string; src?: string; who?: string; name?: string; scene?: string; source?: string; stretch?: Stretch; blip?: "out" | "back"; ss?: "optimistic" | "poll"; d?: Record<string, unknown>; raw?: string }
+  | { kind: "plan"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string; raw?: string }
+  | { kind: "obs"; time: number; what: string; dir: string; from: number; to: number; since?: number; end?: number; also: string[]; source?: string; raw?: string }
+  | { kind: "trc"; time: number; cid: string; d: Record<string, unknown>; source?: string; raw?: string }
+  | { kind: "start"; time: number; by: string; v: Record<string, string>; source?: string; raw?: string }
+  | { kind: "conf"; time: number; to: string; d: Record<string, unknown>; source?: string; raw?: string };
 
-export type Status = "applied" | "waiting" | "not-applied";
+// not-confirmed: no report from the purifier within 6 min, from records that can't tell an echo from a report
+export type Status = "applied" | "waiting" | "not-applied" | "not-confirmed";
 
 type Cmd = Extract<Entry, { kind: "cmd" }>;
 type Chg = Extract<Entry, { kind: "chg" }>;
 type Plan = Extract<Entry, { kind: "plan" }>;
+type Conf = Extract<Entry, { kind: "conf" }>;
 
 /**
  * One event: a command with everything that belongs to it (the decision behind it, repeats sent while it settled,
  * the states observed on the way, and the observed state that confirms it), or a change / plan nothing explains.
  */
 export type Item =
-  | { kind: "cmd"; entry: Cmd; status: Status; result?: Chg; plans: Plan[]; between: Chg[]; repeats: Cmd[] }
+  | { kind: "cmd"; entry: Cmd; status: Status; result?: Chg; conf?: Conf; plans: Plan[]; between: Chg[]; repeats: Cmd[] }
   | { kind: "chg"; entry: Extract<Entry, { kind: "chg" }> }
   | { kind: "plan"; entry: Extract<Entry, { kind: "plan" }> }
   | { kind: "obs"; entry: Extract<Entry, { kind: "obs" }> }
@@ -108,7 +121,12 @@ function stretches(out: Entry[], windowStart?: number) {
 /** Parse recorded helper values (one log) into entries (oldest first); anything that isn't one of ours is skipped. */
 export function parseEntries(rows: RawState[], source?: string, opts: ParseOptions = {}): Entry[] {
   const out: Entry[] = [];
+  let before: string | undefined;
   for (const r of rows) {
+    // Home Assistant re-writes a helper's last value when it restarts: the same text again is that copy, not a new row
+    // (every writer puts "at" in the row, so two real rows never read the same)
+    if (r.s === before) continue;
+    before = r.s;
     const time = (r.lc ?? r.lu ?? 0) * 1000;
     let v: Record<string, unknown>;
     try {
@@ -124,18 +142,27 @@ export function parseEntries(rows: RawState[], source?: string, opts: ParseOptio
       if (x === "off" || x === "offline" || x === "on") return x[0]!.toUpperCase() + x.slice(1);
       return typeof x === "string" ? x : "";
     };
-    if (v.t === "cmd" && str("req")) out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
+    const raw = r.s;
+    if (v.t === "cmd" && str("req")) out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), d: v, source, raw });
     else if (v.t === "chg" && level("to")) {
-      const c: Extract<Entry, { kind: "chg" }> = { kind: "chg", time, from: level("from"), to: level("to"), why: str("why"), source };
+      const c: Extract<Entry, { kind: "chg" }> = { kind: "chg", time, from: level("from"), to: level("to"), why: str("why"), source, d: v, raw };
       if (typeof v.src === "string") Object.assign(c, { src: v.src, who: str("who"), name: str("name"), scene: str("scene") });
+      const ss = v.opt === 1 || v.state_source === "optimistic" ? "optimistic" : v.state_source === "poll" ? "poll" : undefined;
+      if (ss) c.ss = ss;
       out.push(c);
     }
-    else if (v.t === "plan" && str("req")) out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
+    else if (v.t === "plan" && str("req")) out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source, raw });
     else if (v.t === "obs" && str("what") && typeof v.from === "number" && typeof v.to === "number") {
       const since = typeof v.since === "number" ? v.since * 1000 : undefined;
       const also = Array.isArray(v.also) ? v.also.filter((x): x is string => typeof x === "string") : [];
       const end = typeof v.at === "number" ? v.at * 1000 : undefined; // a return to normal: when it ended
-      out.push({ kind: "obs", time, what: str("what"), dir: str("dir") === "down" ? "down" : "up", from: v.from, to: v.to, since, end, also, source });
+      out.push({ kind: "obs", time, what: str("what"), dir: str("dir") === "down" ? "down" : "up", from: v.from, to: v.to, since, end, also, source, raw });
+    }
+    else if (v.t === "trc" && str("cid")) out.push({ kind: "trc", time, cid: str("cid"), d: v, source, raw });
+    else if (v.t === "conf" && level("to")) out.push({ kind: "conf", time, to: level("to"), d: v, source, raw });
+    else if (v.t === "start" && v.v && typeof v.v === "object") {
+      const ver = Object.fromEntries(Object.entries(v.v as Record<string, unknown>).filter((x): x is [string, string] => typeof x[1] === "string"));
+      out.push({ kind: "start", time, by: str("by"), v: ver, source, raw });
     }
   }
   out.sort((a, b) => a.time - b.time);
@@ -153,44 +180,94 @@ export function fulfils(e: Cmd, to: string): boolean {
 }
 
 /**
+ * Home Assistant's optimistic echo of a command: the state it shows at once, before the purifier has said anything.
+ * It never confirms a command (#32). Known when the row says so (opt / state_source); otherwise a change with an
+ * empty cause ("the result of a command just before") within 2 s of a fan action (the legacy automation, the
+ * dashboard, Apple Home) from the same log. Air control's own sends assume nothing, so they have no echo.
+ */
+export const ECHO_MS = 2000;
+// Air control sends through winix.set_state, which assumes no state: the first change after its command is a report
+const NO_ECHO = new Set(["air_control"]);
+export function isEcho(c: Chg, cmd?: { time: number; by?: string }): boolean {
+  if (c.ss) return c.ss === "optimistic";
+  if (cmd?.by && NO_ECHO.has(cmd.by)) return false;
+  return c.src === "" && !!cmd && c.time >= cmd.time && c.time - cmd.time <= ECHO_MS;
+}
+
+/**
  * Group the log into events. A command owns: the decision behind it (a plan with the same request from the same
  * log within 2 min), repeats sent while it settled, every state observed after it up to the first one that carries
- * it out (its result; "applied"), all within `windowMs`. Without a result it is "waiting", then "not-applied".
- * Everything else stands alone. Newest first. Nothing is dropped: grouping is presentation.
+ * it out (its result; "applied"), all within `windowMs`. An echo never carries it out. Without a result it is
+ * "waiting", then "not-applied" when the purifier reported something else (or the rows can tell an echo from a report),
+ * else "not-confirmed" (nothing from the purifier, only the echo or nothing). Everything else stands alone. Newest first. Nothing is dropped: grouping is presentation.
  */
 // 6 min: Home Assistant polls Winix's cloud about every 5 min, so an applied command can take that long to show
 export function pairEntries(entries: Entry[], now: number, windowMs = 360_000): Item[] {
   const used = new Set<Entry>();
   const items: Item[] = [];
   let prev: Extract<Item, { kind: "cmd" }> | undefined;
+  // every command of each log, oldest first: a command's window ends at the next one, and a change that echoes any of
+  // them is an echo (review M1: the next command's echo must never answer an earlier one)
+  const cmdsOf = new Map<string, Cmd[]>();
+  for (const e of entries) if (e.kind === "cmd") cmdsOf.set(e.source ?? "", [...(cmdsOf.get(e.source ?? "") ?? []), e]);
+  for (const list of cmdsOf.values()) list.sort((a, b) => a.time - b.time);
+  // what a command (and any resend of it) saw: its log's changes from the first send until 6 min after the last one or
+  // the log's next command, whichever comes first. Its result is the first that carries it out and isn't an echo; a
+  // `conf` row (the purifier confirming the state Home Assistant assumed) carrying it out also applies it.
+  const verdict = (item: Extract<Item, { kind: "cmd" }>) => {
+    const e = item.entry;
+    const sends = [e, ...item.repeats];
+    const last = sends[sends.length - 1]!;
+    const cmds = cmdsOf.get(e.source ?? "") ?? [];
+    const next = cmds.find((x) => x.time > last.time && !sends.includes(x));
+    const end = Math.min(last.time + windowMs, next ? next.time : Infinity);
+    for (const c of [...item.between, ...(item.result ? [item.result] : []), ...(item.conf ? [item.conf] : [])]) used.delete(c);
+    const echo = (c: Chg) => cmds.some((x) => isEcho(c, x));
+    const inWindow = (c: Entry) => c.source === e.source && !used.has(c) && c.time >= e.time && (c.time < end || (!next && c.time <= end));
+    const seen = entries.filter((c): c is Chg => c.kind === "chg" && inWindow(c));
+    const conf = entries.find((c): c is Conf => c.kind === "conf" && inWindow(c) && fulfils(e, c.to));
+    const report = seen.find((c) => fulfils(e, c.to) && !echo(c));
+    // confirmed first: the result is the state it confirms (Home Assistant's echo of it, when there is one)
+    const byConf = !!conf && (!report || conf.time < report.time);
+    const result = byConf ? [...seen].reverse().find((c) => c.time <= conf!.time && fulfils(e, c.to)) : report;
+    const confirmed = byConf ? conf : undefined;
+    const doneAt = confirmed ? confirmed.time : result?.time;
+    const between = doneAt !== undefined ? seen.filter((c) => c.time <= doneAt && c !== result) : seen;
+    for (const c of [...between, ...(result ? [result] : []), ...(confirmed ? [confirmed] : [])]) used.add(c);
+    Object.assign(item, {
+      result, between, conf: confirmed,
+      // without a report: still waiting while the window is open; then "not applied" only when the purifier reported
+      // another state, else "not confirmed" (an echo alone, opt or not, says nothing about the purifier)
+      status: report || confirmed ? "applied" : now < end ? "waiting" : seen.some((c) => !echo(c)) ? "not-applied" : "not-confirmed",
+    });
+  };
   for (const e of entries) {
     if (e.kind !== "cmd") continue;
-    // the same request again from the same source while the first was still settling: part of the first event
-    if (prev && prev.entry.source === e.source && askText(prev.entry) === askText(e) && e.time - prev.entry.time <= windowMs) {
+    // the same request again from the same writer and log while the first settled (or Air control's resend after "not
+    // applied"): part of the first event, whose verdict then waits for the last send. Another writer's is its own.
+    const lastSend = prev ? (prev.repeats[prev.repeats.length - 1] ?? prev.entry) : undefined;
+    if (prev && lastSend && prev.entry.source === e.source && prev.entry.by === e.by && askText(prev.entry) === askText(e) && e.time - lastSend.time <= windowMs) {
       prev.repeats.push(e);
       used.add(e);
+      verdict(prev);
       continue;
     }
     const mine = (c: Entry) => c.source === e.source && !used.has(c);
-    const seen = entries.filter((c): c is Chg => c.kind === "chg" && mine(c) && c.time >= e.time && c.time - e.time <= windowMs);
-    const result = seen.find((c) => fulfils(e, c.to));
-    const between = result ? seen.filter((c) => c.time <= result.time && c !== result) : seen;
     // the decision behind it: a plan with the same request, sent (a plan that says why it wasn't sent stays its own row)
     const plans = entries.filter((p): p is Plan => p.kind === "plan" && mine(p) && !p.d?.held && askText(p) === askText(e) && Math.abs(p.time - e.time) <= 120_000);
-    for (const c of [...between, ...(result ? [result] : []), ...plans]) used.add(c);
-    const item: Extract<Item, { kind: "cmd" }> = {
-      kind: "cmd", entry: e, result, plans, between, repeats: [],
-      status: result ? "applied" : now - e.time > windowMs ? "not-applied" : "waiting",
-    };
+    for (const p of plans) used.add(p);
+    const item: Extract<Item, { kind: "cmd" }> = { kind: "cmd", entry: e, result: undefined, plans, between: [], repeats: [], status: "waiting" };
+    verdict(item);
     items.push(item);
     prev = item;
   }
   for (const e of entries) if (e.kind === "chg" && !used.has(e)) items.push({ kind: "chg", entry: e });
   for (const e of entries) if (e.kind === "plan" && !used.has(e)) items.push({ kind: "plan", entry: e });
   for (const e of entries) if (e.kind === "obs") items.push({ kind: "obs", entry: e });
-  const t = (i: Item) => (i.kind === "cmd" ? (i.result?.time ?? i.entry.time) : i.entry.time);
-  return items.sort((a, b) => t(b) - t(a));
+  return items.sort((a, b) => itemTime(b) - itemTime(a));
 }
+/** Where an item sits in the list: a command at its result (or its confirmation), everything else at its own time. */
+export const itemTime = (i: Item) => (i.kind === "cmd" ? (i.conf?.time ?? i.result?.time ?? i.entry.time) : i.entry.time);
 
 // ---------- presentation ----------
 // Everything below derives text from entries; nothing here is stored.
@@ -202,6 +279,8 @@ export function setMe(name: string) {
 }
 
 const cap = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
+/** "2nd", "3rd", "11th" */
+export const ordinal = (n: number) => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;
 
 /** "2 min ago" for buttons; the list uses clock times under day headings. Floor, so 59 min never reads "1 h". */
 export function relative(ms: number, now: number): string {
@@ -381,11 +460,11 @@ export function byText(e: Ask): string {
   return (BY[e.by] ?? e.by) + mode;
 }
 
-export type Tone = "normal" | "waiting" | "alert" | "plan";
+export type Tone = "normal" | "waiting" | "alert" | "plan" | "unconfirmed";
 /** Everything a row shows, derived from one item. */
 export interface Row {
   tone: Tone;
-  flag: string; // the status in words, leading the main line: "", "Not sent", "Waiting", "Not applied"
+  flag: string; // the status in words, leading the main line: "", "Not sent", "Waiting", "Not applied", "Not confirmed"
   what: string; // what changed, or what was asked
   cause: Cause;
   by: string; // the automation or controller that asked ("" for observed changes)
@@ -485,14 +564,19 @@ export function describe(i: Item): Row {
   const cause: Cause = { kind: "automation", label: "Automation", text: reasonText(c) };
   const what = askText(c);
   const by = byText(c);
-  if (i.result) {
-    const s = Math.round((i.result.time - c.time) / 1000);
+  if (i.status === "applied") {
+    const done = i.conf?.time ?? i.result!.time;
+    const s = Math.round((done - c.time) / 1000);
+    // after a resend: which try did it ("applied on the 2nd try"); a long wait in minutes
+    const tries = 1 + i.repeats.filter((r) => r.time <= done).length;
+    const note = tries >= 2 ? `applied on the ${ordinal(tries)} try` : s > 90 ? `applied in ${duration(done - c.time)}` : s >= 1 ? `applied in ${s} s` : "applied";
     const takeover = c.by === "watchdog";
-    return { tone: "normal", flag: takeover ? TAKEOVER : "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", was: cmdWas(c, firstChange(i)), time: i.result.time, source: c.source, ...(takeover ? { level: "caution" as const } : {}) };
+    return { tone: "normal", flag: takeover ? TAKEOVER : "", what, cause, by, note, was: cmdWas(c, firstChange(i)), time: done, source: c.source, ...(takeover ? { level: "caution" as const } : {}) };
   }
-  return i.status === "waiting"
-    ? { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source }
-    : { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
+  if (i.status === "waiting") return { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source };
+  // no word from the purifier (only Home Assistant's own echo): quiet, not red; the records can't say it failed
+  if (i.status === "not-confirmed") return { tone: "unconfirmed", flag: "Not confirmed", what, cause, by, note: "", time: c.time, source: c.source };
+  return { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
 }
 
 /** A problem: a command that wasn't applied, or the device dropping off the network. */
@@ -503,7 +587,7 @@ export function describe(i: Item): Row {
 export const isProblem = (i: Item, r: Row = describe(i), m: Meta = NO_META) =>
   r.tone === "alert" || isTakeover(i) || (i.kind === "chg" && i.entry.to === "Offline" && tierOf(i, m, r) === "prominent");
 /** The watchdog took a room over (its command was applied). */
-export const isTakeover = (i: Item) => i.kind === "cmd" && i.entry.by === "watchdog" && !!i.result;
+export const isTakeover = (i: Item) => i.kind === "cmd" && i.entry.by === "watchdog" && i.status === "applied";
 /** Air control back in charge of a take-over's room: its first later entry there (a plan or a command), or undefined. */
 export function backInCharge(p: Item, items: Item[]): number | undefined {
   const t = items
@@ -527,7 +611,7 @@ export function openProblem(items: Item[], now: number, hours = 24, metaOf: Meta
     if (!isProblem(p, describe(p), metaOf(p))) continue;
     const later = items.filter((i) => i.entry.source === p.entry.source && t(i) > t(p));
     const offline = p.kind === "chg";
-    const fixed = isTakeover(p) ? backInCharge(p, items) !== undefined : later.some((i) => (offline ? i.kind === "chg" : i.kind === "cmd" && !!i.result));
+    const fixed = isTakeover(p) ? backInCharge(p, items) !== undefined : later.some((i) => (offline ? i.kind === "chg" : i.kind === "cmd" && i.status === "applied"));
     if (!fixed && (!worst || rank(p) < rank(worst))) worst = p; // newest first, so a tie keeps the newer
   }
   return worst;
@@ -651,6 +735,7 @@ export const historyCss = `
   .ev.quiet .w, .ev.quiet .what, .ev.quiet .tm { font-size: 14px; line-height: 20px; font-weight: 400; color: var(--secondary-text-color); }
   .ev.quiet .c { font-size: 13px; line-height: 18px; color: var(--secondary-text-color); }
   .ev.quiet .chev { --mdc-icon-size: 18px; }
+  .ev.quiet .lead { font-weight: 600; color: var(--secondary-text-color); } /* "Not confirmed:" leads, quietly */
   .ev .seg { white-space: nowrap; }
   .sub2 { font-size: .72em; position: relative; top: .22em; line-height: 0; margin-left: .03em; }
   .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
@@ -736,7 +821,7 @@ export const itemKey = (i: Item) => `${i.entry.source ?? ""}|${i.entry.time}|${i
  */
 export type Tier = "prominent" | "standard" | "quiet";
 export function tierOf(i: Item, m: Meta, r: Row = describe(i)): Tier {
-  if (i.kind === "plan" || i.kind === "run") return "quiet";
+  if (i.kind === "plan" || i.kind === "run" || r.tone === "unconfirmed") return "quiet";
   if (r.level || r.tone === "alert" || r.tone === "waiting") return "prominent";
   if (i.kind === "obs") return i.entry.dir === "down" ? "quiet" : "standard";
   if (i.kind === "cmd") return "standard";
@@ -1026,6 +1111,7 @@ export function eventRecords(i: Item, windowMs = 360_000, now = Date.now()): Rec
   if (at && more.length) at.more = more;
   if (i.status === "waiting") out.push({ t: i.entry.time + windowMs, kind: "Waiting", text: "for Winix to report the new state (about every 5 min)" });
   if (i.status === "not-applied") out.push({ t: i.entry.time + windowMs, kind: "Not applied", text: "no matching state seen within 6 min" });
+  if (i.status === "not-confirmed") out.push({ t: i.entry.time + windowMs, kind: "Not confirmed", text: "nothing from the purifier within 6 min" });
   return out;
 }
 

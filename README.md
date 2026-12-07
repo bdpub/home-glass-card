@@ -191,6 +191,32 @@ purifier. *Quiet:* Winix Auto's own speed changes, lights, back online, "VOC bac
 happened with its time, then place · cause in secondary text (the cause's source detail, e.g. "Hue app, Apple Home or
 Siri", is in the details sheet). VoiceOver hears every row's full sentence, a level first ("Caution: Air, Bedroom. …").
 
+**The story behind a row** (v0.25.0-beta.4). Tapping a purifier's row (or an air row) opens the whole episode it
+belongs to, oldest first, the tapped step marked "This row". A story belongs to one purifier: it starts at its first
+row away from Auto (a decision, a command, a person's change), or earlier at the start of an air rise on the purifier's
+monitor (`monitor:` on its log, else its own room) that overlaps it; it ends when the purifier reports Auto again and no
+rise is open on that monitor ("Ended after 30 min: PM2.5 rose to 16, High not applied, …"), when a person takes over
+(their change starts the next story), when the purifier goes offline or is switched off, or after 12 h. The title is the
+tapped row's status; the place and the story's status stay pinned while the steps scroll. Steps: Air rose (at the
+rise's start, "noticed at …") · Air control chose / would have chosen (shadow plans quiet) · Command sent (with "Home
+Assistant showed High at once" for the echo) · Purifier reported · No report · Person changed · Air back down;
+gaps say what they follow ("13 min after the air rose"). Today's rows carry no ids, so the sheet says once: "Linked by
+time, not by record." Air control's later fields are used when present: `cid` (a command and its rows, and Winix's
+servers from a `trc` row: a grey line, or its own step when slow, failed or missing), `st`, `n` ("Resent: Medium, 2nd
+try"), `opt` / `state_source`, and `start` rows (Details: the versions that ran; a change during the story is a step).
+Three or more Winix Auto changes fold into one line with "Show all 4". Details (closed) holds every row as recorded,
+its ids and time to the millisecond. A row outside any story keeps its records sheet.
+
+**The echo never confirms** (#32, v0.25.0-beta.4, list and sheet together). The state Home Assistant shows at once
+after a command (a change with an empty cause within 2 s, or one marked `opt` / `state_source: optimistic`) isn't the
+purifier's report: a command is applied only by a report that carries it out. A command's window ends 6 min after its
+last send or at the log's next command, whichever comes first; a change that echoes any command is an echo. A `conf`
+row (`{"t":"conf","to":"Manual · Medium speed"}`: the purifier confirming the state Home Assistant assumed) carrying it
+out applies it ("Purifier confirmed: Medium" in the story; never a row of its own). Air control's own sends assume no
+state, so the first change after them is a report. Without any of these it reads "Not confirmed: Medium" (quiet, not
+red: the records can't say it failed); with a report of something else, "Not applied: High". After a resend: "applied
+on the 2nd try". A restart's restored copy of a log's last row (the same text again) is skipped.
+
 **Air control and its watchdog** (v0.25.0-beta.3). The watchdog taking a room over (`by: "watchdog"`,
 `why: "watchdog"`) is a prominent row with Home's amber Caution marker: "Fallback: Auto · Air control stopped
 responding · Air control watchdog · applied in 4 s" ("Not applied: Auto" in red if the purifier didn't follow). It is a

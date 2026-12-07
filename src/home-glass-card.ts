@@ -4,8 +4,9 @@
 // primary wells (CO₂, PM2.5) large, secondary (temp, humidity, VOC) small.
 import { chem, homeCss, renderHome, renderSheet, spoken } from "./home-layout";
 import { hideTabs, navCss, releaseTabs, renderNav } from "./nav";
-import { type Item, type Meta, type MetaOf, type RawState, type StatusText, collapseRuns, eventSheetCss, historyCss, itemKey, openProblem, pairEntries, parseEntries, renderEventSheet, renderHistoryButton, renderHistoryList, setMe } from "./history";
+import { type Entry, type Item, type Meta, type MetaOf, type RawState, type StatusText, collapseRuns, eventSheetCss, historyCss, itemKey, openProblem, pairEntries, parseEntries, renderEventSheet, renderHistoryButton, renderHistoryList, setMe } from "./history";
 import { sheetCss } from "./sheet";
+import { type Story, buildStories, renderStorySheet, storyCss, storyFor } from "./story";
 import { type Filter, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 import { esc } from "./util";
@@ -133,15 +134,45 @@ class HomeGlassCard extends HTMLElement {
         d.showModal();
         d.querySelector<HTMLElement>("#sh-t")?.focus(); // the title, not Close: announces the sheet, no focus ring on touch
       } else if (kind === "event") {
-        // an Activity row: every record behind that event, read-only
+        // an Activity row: the story it belongs to (one purifier's episode, the row marked "This row"), or, for a row
+        // outside any story, every record behind that event; read-only
         const d = this.root.querySelector<HTMLDialogElement>("dialog.sheet");
-        const all = this.historyItems();
+        const now = Date.now();
+        const entries = this.historyEntries();
+        const all = pairEntries(entries, now);
         const item = [...collapseRuns(all, this.metaOf()), ...all].find((i) => itemKey(i) === arg); // a run row, or any event
         if (!d || !item) return;
         this.opener = (e.target as HTMLElement).closest<HTMLElement>("[data-go]") ?? undefined;
-        d.innerHTML = renderEventSheet(item, this.metaOf()(item), Date.now(), all);
+        this.openerGo = go;
+        const story = storyFor(item, this.stories(entries, all, now));
+        d.innerHTML = story ? renderStorySheet(story, item, all, now, Math.round((this.config?.hours ?? 240) / 24)) : renderEventSheet(item, this.metaOf()(item), now, all);
         d.showModal();
         d.querySelector<HTMLElement>("#sh-t")?.focus();
+        // the tapped step scrolls into view under the pinned header
+        const here = d.querySelector<HTMLElement>('[aria-current="step"]');
+        const body = d.querySelector<HTMLElement>(".shb");
+        if (here && body) {
+          const pin = d.querySelector<HTMLElement>(".stm");
+          const pinned = pin && getComputedStyle(pin).position === "sticky" ? pin.offsetHeight : 0;
+          if (here.offsetTop + here.offsetHeight > body.scrollTop + body.clientHeight) body.scrollTop = Math.max(0, here.offsetTop - pinned - 8);
+        }
+      } else if (kind === "fold" || kind === "details") {
+        // the story sheet's disclosures: show the folded Winix Auto changes, or Details (records only; nothing changes)
+        const b = (e.target as HTMLElement).closest<HTMLElement>("[data-go]")!;
+        const d = b.closest("dialog");
+        if (kind === "fold") {
+          // the label says what it does ("Show all 4" / "Show fewer")
+          const open = b.dataset.open !== "1";
+          b.dataset.open = open ? "1" : "";
+          d?.querySelectorAll<HTMLElement>(`[data-fold="${CSS.escape(arg)}"]`).forEach((x) => (x.hidden = !open));
+          b.textContent = open ? "Show fewer" : `Show all ${b.dataset.n ?? ""}`.trim();
+        } else {
+          const open = b.getAttribute("aria-expanded") !== "true";
+          b.setAttribute("aria-expanded", String(open));
+          const x = d?.querySelector<HTMLElement>("#st-dt");
+          if (x) x.hidden = !open;
+          b.querySelector("ha-icon")?.setAttribute("icon", open ? "mdi:chevron-up" : "mdi:chevron-down");
+        }
       } else if (kind === "close") {
         this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
       } else if (kind === "run") {
@@ -182,7 +213,7 @@ class HomeGlassCard extends HTMLElement {
     if (!out || redrawControls) {
       const focused = this.root.activeElement as HTMLElement | null;
       const key = focused?.dataset?.f;
-      this.root.innerHTML = `<style>${activityCss}${sheetCss}${eventSheetCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+      this.root.innerHTML = `<style>${activityCss}${sheetCss}${eventSheetCss}${storyCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
       this.wireSheet(this.root.querySelector<HTMLDialogElement>("dialog.sheet")!);
       if (key) this.root.querySelector<HTMLElement>(`[data-f="${key}"]`)?.focus(); // keep the menu focused for VoiceOver
     } else out.innerHTML = results;
@@ -190,13 +221,23 @@ class HomeGlassCard extends HTMLElement {
 
   /** Backdrop tap closes the sheet (Esc is native); focus returns to what opened it (the row, or the Status head). */
   private opener?: HTMLElement;
+  private openerGo?: string; // the opener's data-go: the row is found again if the list redrew under the sheet
+  private storyCache?: { key: string; stories: Story[] };
+  /** Every purifier's stories, built on a tap and kept while the loaded rows and the minute stay the same. */
+  private stories(entries: Entry[], items: Item[], now: number): Story[] {
+    const key = [this.histStart, Math.floor(now / 60_000), entries.length, ...this.logsOf().map((l) => this.hist[l.entity]?.at(-1)?.lc ?? "")].join("|");
+    if (this.storyCache?.key !== key) this.storyCache = { key, stories: buildStories(entries, items, this.metaOf(), now, this.histStart, { days: Math.round((this.config?.hours ?? 240) / 24) }) };
+    return this.storyCache.stories;
+  }
   private wireSheet(d: HTMLDialogElement) {
     d.addEventListener("click", (e) => {
       if (e.target === d) d.close();
     });
     d.addEventListener("close", () => {
-      const back = this.opener?.isConnected ? this.opener : this.root.querySelector<HTMLElement>('[data-go="sheet:limits"]');
+      const again = this.openerGo ? this.root.querySelector<HTMLElement>(`[data-go="${CSS.escape(this.openerGo)}"]`) : null;
+      const back = this.opener?.isConnected ? this.opener : (again ?? this.root.querySelector<HTMLElement>('[data-go="sheet:limits"]'));
       this.opener = undefined;
+      this.openerGo = undefined;
       back?.focus();
     });
   }
@@ -235,17 +276,21 @@ class HomeGlassCard extends HTMLElement {
     if (c.layout === "home") return c.activity?.logs ?? [];
     return c.logs?.length ? c.logs : [{ entity: c.entity!, label: "" }];
   }
-  private historyItems() {
+  /** Every loaded row of every log, parsed (rows of the list and the rows only the story sheet uses: trc, start). */
+  private historyEntries() {
     const c = this.config!;
     // merging several logs is presentation: each keeps its own entries
     const multi = c.layout === "home" || !!c.logs?.length;
     // an entry's source is its log (the helper's entity id); where and on what come from the log's config (metaOf)
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined, {
-          // how long each state lasted (the details sheet's header): purifiers only (lights' brightness stretches are noise), from the device's
-          // whole loaded log, before any Room / Show / search filter
-          durations: (l.type ?? "purifier") === "purifier",
-          windowStart: this.histStart,
-        })), Date.now());
+    return this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined, {
+      // how long each state lasted (the details sheet's header): purifiers only (lights' brightness stretches are noise), from the device's
+      // whole loaded log, before any Room / Show / search filter
+      durations: (l.type ?? "purifier") === "purifier",
+      windowStart: this.histStart,
+    }));
+  }
+  private historyItems() {
+    return pairEntries(this.historyEntries(), Date.now());
   }
   /** Room / device / type / device entity of an item, from the config of the log it came from. */
   private metaOf(): MetaOf {
@@ -323,7 +368,7 @@ class HomeGlassCard extends HTMLElement {
     const now = Date.now();
     const items = this.historyItems();
     if (c.mode === "list" && this.root.querySelector("dialog.sheet[open]")) return; // details open: don't redraw under it
-    this.root.innerHTML = `<style>${historyCss}${sheetCss}${eventSheetCss}</style>${
+    this.root.innerHTML = `<style>${historyCss}${sheetCss}${eventSheetCss}${storyCss}</style>${
       c.mode === "list"
         ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) + `<dialog class="sheet" aria-labelledby="sh-t"></dialog>`
         : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())

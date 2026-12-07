@@ -195,7 +195,7 @@ describe("design rule: status first, in words (CLAUDE.md)", () => {
   const at = (o: object, t: number) => ({ s: JSON.stringify(o), lc: T + t });
   const cases: [string, object, string][] = [
     ["plan without a shadow label (not carried out)", { t: "plan", req: "medium", why: "voc_burst", voc: 212, base: 113, by: "air_control" }, "Not sent"],
-    ["command not applied", { t: "cmd", req: "turbo", pm: 28, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }, "Not applied"],
+    ["command not confirmed", { t: "cmd", req: "turbo", pm: 28, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }, "Not confirmed"],
   ];
   for (const [name, entry, words] of cases) {
     test(name, () => {

@@ -9,6 +9,7 @@ const at = (o: object, s = 0) => ({ s: JSON.stringify({ ...o, at: T + s }), lc: 
 const kitchen = { room: "Kitchen", device: "Purifier", type: "purifier" };
 const watchdog = { t: "cmd", req: "auto", why: "watchdog", by: "watchdog" };
 const toAuto = { t: "chg", from: "Manual · Medium speed", to: "Auto · Low speed", src: "" };
+const echoAuto = { t: "chg", from: "Manual · Medium speed", to: "Manual · Low speed", src: "winix_unit" }; // the purifier stayed in Manual: not applied
 const items = (rows: ReturnType<typeof at>[], now = (T + 3600) * 1000, src = "k") => pairEntries(parseEntries(rows, src), now);
 const takeover = (extra: ReturnType<typeof at>[] = [], now?: number) => items([at(watchdog), at(toAuto, 4), ...extra], now);
 
@@ -30,7 +31,7 @@ describe("the watchdog take-over", () => {
     expect(renderRow(i, kitchen)).toContain(`aria-label="Purifier · Kitchen. Fallback. Auto. Air control stopped responding. Air control watchdog · applied in 4 s. ${clock((T + 4) * 1000)}. Details"`);
   });
   test("not applied within 6 min: red Not applied, as for any command; waiting before that", () => {
-    const na = items([at(watchdog)])[0]!;
+    const na = items([at(watchdog), at(echoAuto, 1)])[0]!;
     expect(row(na)).toMatchObject({ flag: "Not applied", tone: "alert" });
     expect(row(na).level).toBeUndefined();
     expect(renderRow(na, kitchen)).toContain('<ha-icon icon="mdi:alert-outline"></ha-icon>');
@@ -78,7 +79,7 @@ describe("a take-over is a problem until Air control writes again for that room"
 
 describe("Air control's active rows", () => {
   test("its commands: standard rows from 'Air control', reasons worded like the legacy ones", () => {
-    const cmd = items([at({ t: "cmd", req: "medium", pm: 18.2, op: "ge", lim: 15, ref: "WHO", by: "air_control" }), at({ t: "chg", from: "Auto · Low speed", to: "Manual · Medium speed", src: "" }, 1)])[0]!;
+    const cmd = items([at({ t: "cmd", req: "medium", pm: 18.2, op: "ge", lim: 15, ref: "WHO", by: "air_control" }), at({ t: "chg", from: "Auto · Low speed", to: "Manual · Medium speed", src: "", state_source: "poll" }, 1)])[0]!;
     expect(row(cmd)).toMatchObject({ what: "Medium", cause: { text: "PM2.5 18 µg/m³ ≥\u00a0WHO\u00a015" } /* the comparison never wraps */, by: "Air control", note: "applied in 1 s" });
     expect(tierOf(cmd, kitchen)).toBe("standard");
     const pw = items([at({ t: "cmd", req: "plasmawave_off", why: "plasmawave", by: "air_control" })], (T + 30) * 1000)[0]!;
@@ -88,7 +89,7 @@ describe("Air control's active rows", () => {
   });
   test("a sent plan folds into its command; a held plan stays its own row", () => {
     const plan = { t: "plan", req: "medium", why: "voc_burst", voc: 255, base: 48, by: "air_control", mode: "active" };
-    const sent = items([at(plan), at({ t: "cmd", req: "medium", why: "voc_burst", voc: 255, base: 48, by: "air_control" }, 1), at({ t: "chg", from: "Auto · Sleep speed", to: "Manual · Medium speed", src: "" }, 2)]);
+    const sent = items([at(plan), at({ t: "cmd", req: "medium", why: "voc_burst", voc: 255, base: 48, by: "air_control" }, 1), at({ t: "chg", from: "Auto · Sleep speed", to: "Manual · Medium speed", src: "", state_source: "poll" }, 2)]);
     expect(sent.map((x) => x.kind)).toEqual(["cmd"]);
     expect(eventRecords(sent[0]!).map((r) => r.kind)).toEqual(["Decided", "Command sent", "Observed"]);
     const held = items([at({ ...plan, held: "waiting" }), at({ t: "cmd", req: "medium", why: "voc_burst", voc: 255, base: 48, by: "air_control" }, 30)], (T + 60) * 1000);
@@ -148,12 +149,12 @@ describe("render check fixes (review §9)", () => {
     // the screenshot's data: Kitchen taken over at 3:12, Air control back at 3:40; Bedroom's take-over not applied at 3:20
     const all = pairEntries([
       ...parseEntries([at(watchdog), at(toAuto, 4), at({ t: "cmd", req: "medium", why: "voc_burst", voc: 260, base: 60, by: "air_control" }, 1680), applied(1684)], "k"),
-      ...parseEntries([at(watchdog, 480)], "br"),
+      ...parseEntries([at(watchdog, 480), at(echoAuto, 481)], "br"),
     ], now);
     expect(openProblem(all, now, 24, meta)?.entry.source).toBe("br");
   });
   test("an open Not applied (red) outranks a newer open Fallback (amber)", () => {
-    const all = pairEntries([...parseEntries([at(watchdog, 600), at(toAuto, 604)], "k"), ...parseEntries([at(watchdog)], "br")], now);
+    const all = pairEntries([...parseEntries([at(watchdog, 600), at(toAuto, 604)], "k"), ...parseEntries([at(watchdog), at(echoAuto, 1)], "br")], now);
     const p = openProblem(all, now, 24, meta)!;
     expect([p.entry.source, row(p).flag]).toEqual(["br", "Not applied"]);
     const fallbackOnly = pairEntries(parseEntries([at(watchdog, 600), at(toAuto, 604)], "k"), now);

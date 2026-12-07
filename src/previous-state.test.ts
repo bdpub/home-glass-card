@@ -201,7 +201,8 @@ describe("grouped command rows: the state before the command", () => {
     expect(was(stale)).toBe("Was High for 12 min");
   });
   test("not applied: nothing changed, so no duration", () => {
-    const na = pairEntries(parseEntries([at(chg("Auto · Low speed", "Auto · High speed"), 0), at({ t: "cmd", req: "turbo", pm: 30, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }, 12)], "k", P), now);
+    const echo = { t: "chg", from: "Auto · High speed", to: "Manual · High speed", src: "winix_unit" }; // the purifier reported another state
+    const na = pairEntries(parseEntries([at(chg("Auto · Low speed", "Auto · High speed"), 0), at({ t: "cmd", req: "turbo", pm: 30, op: "ge", lim: 25, ref: "EU", by: "pm25_auto" }, 12), at(echo, 12, 1)], "k", P), now);
     const r = row(na.find((i) => i.kind === "cmd")!);
     expect([r.flag, r.was]).toEqual(["Not applied", undefined]);
   });

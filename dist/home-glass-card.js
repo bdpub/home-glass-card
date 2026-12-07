@@ -707,7 +707,11 @@ function stretches(out, windowStart) {
 }
 function parseEntries(rows, source, opts = {}) {
   const out = [];
+  let before;
   for (const r of rows) {
+    if (r.s === before)
+      continue;
+    before = r.s;
     const time = (r.lc ?? r.lu ?? 0) * 1000;
     let v;
     try {
@@ -724,20 +728,31 @@ function parseEntries(rows, source, opts = {}) {
         return x[0].toUpperCase() + x.slice(1);
       return typeof x === "string" ? x : "";
     };
+    const raw = r.s;
     if (v.t === "cmd" && str("req"))
-      out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
+      out.push({ kind: "cmd", time, req: str("req"), why: str("why"), by: str("by"), d: v, source, raw });
     else if (v.t === "chg" && level("to")) {
-      const c = { kind: "chg", time, from: level("from"), to: level("to"), why: str("why"), source };
+      const c = { kind: "chg", time, from: level("from"), to: level("to"), why: str("why"), source, d: v, raw };
       if (typeof v.src === "string")
         Object.assign(c, { src: v.src, who: str("who"), name: str("name"), scene: str("scene") });
+      const ss = v.opt === 1 || v.state_source === "optimistic" ? "optimistic" : v.state_source === "poll" ? "poll" : undefined;
+      if (ss)
+        c.ss = ss;
       out.push(c);
     } else if (v.t === "plan" && str("req"))
-      out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source });
+      out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source, raw });
     else if (v.t === "obs" && str("what") && typeof v.from === "number" && typeof v.to === "number") {
       const since = typeof v.since === "number" ? v.since * 1000 : undefined;
       const also = Array.isArray(v.also) ? v.also.filter((x) => typeof x === "string") : [];
       const end = typeof v.at === "number" ? v.at * 1000 : undefined;
-      out.push({ kind: "obs", time, what: str("what"), dir: str("dir") === "down" ? "down" : "up", from: v.from, to: v.to, since, end, also, source });
+      out.push({ kind: "obs", time, what: str("what"), dir: str("dir") === "down" ? "down" : "up", from: v.from, to: v.to, since, end, also, source, raw });
+    } else if (v.t === "trc" && str("cid"))
+      out.push({ kind: "trc", time, cid: str("cid"), d: v, source, raw });
+    else if (v.t === "conf" && level("to"))
+      out.push({ kind: "conf", time, to: level("to"), d: v, source, raw });
+    else if (v.t === "start" && v.v && typeof v.v === "object") {
+      const ver = Object.fromEntries(Object.entries(v.v).filter((x) => typeof x[1] === "string"));
+      out.push({ kind: "start", time, by: str("by"), v: ver, source, raw });
     }
   }
   out.sort((a, b) => a.time - b.time);
@@ -754,34 +769,69 @@ function fulfils(e, to) {
   const speed = ["sleep", "low", "medium", "high", "turbo"].find((x) => w.split(/[^a-z]+/).includes(x));
   return !!speed && new RegExp(`\\b${speed}\\b`, "i").test(to);
 }
+var ECHO_MS = 2000;
+var NO_ECHO = new Set(["air_control"]);
+function isEcho(c, cmd) {
+  if (c.ss)
+    return c.ss === "optimistic";
+  if (cmd?.by && NO_ECHO.has(cmd.by))
+    return false;
+  return c.src === "" && !!cmd && c.time >= cmd.time && c.time - cmd.time <= ECHO_MS;
+}
 function pairEntries(entries, now, windowMs = 360000) {
   const used = new Set;
   const items = [];
   let prev;
+  const cmdsOf = new Map;
+  for (const e of entries)
+    if (e.kind === "cmd")
+      cmdsOf.set(e.source ?? "", [...cmdsOf.get(e.source ?? "") ?? [], e]);
+  for (const list of cmdsOf.values())
+    list.sort((a, b) => a.time - b.time);
+  const verdict = (item) => {
+    const e = item.entry;
+    const sends = [e, ...item.repeats];
+    const last = sends[sends.length - 1];
+    const cmds = cmdsOf.get(e.source ?? "") ?? [];
+    const next = cmds.find((x) => x.time > last.time && !sends.includes(x));
+    const end = Math.min(last.time + windowMs, next ? next.time : Infinity);
+    for (const c of [...item.between, ...item.result ? [item.result] : [], ...item.conf ? [item.conf] : []])
+      used.delete(c);
+    const echo = (c) => cmds.some((x) => isEcho(c, x));
+    const inWindow = (c) => c.source === e.source && !used.has(c) && c.time >= e.time && (c.time < end || !next && c.time <= end);
+    const seen = entries.filter((c) => c.kind === "chg" && inWindow(c));
+    const conf = entries.find((c) => c.kind === "conf" && inWindow(c) && fulfils(e, c.to));
+    const report = seen.find((c) => fulfils(e, c.to) && !echo(c));
+    const byConf = !!conf && (!report || conf.time < report.time);
+    const result = byConf ? [...seen].reverse().find((c) => c.time <= conf.time && fulfils(e, c.to)) : report;
+    const confirmed = byConf ? conf : undefined;
+    const doneAt = confirmed ? confirmed.time : result?.time;
+    const between = doneAt !== undefined ? seen.filter((c) => c.time <= doneAt && c !== result) : seen;
+    for (const c of [...between, ...result ? [result] : [], ...confirmed ? [confirmed] : []])
+      used.add(c);
+    Object.assign(item, {
+      result,
+      between,
+      conf: confirmed,
+      status: report || confirmed ? "applied" : now < end ? "waiting" : seen.some((c) => !echo(c)) ? "not-applied" : "not-confirmed"
+    });
+  };
   for (const e of entries) {
     if (e.kind !== "cmd")
       continue;
-    if (prev && prev.entry.source === e.source && askText(prev.entry) === askText(e) && e.time - prev.entry.time <= windowMs) {
+    const lastSend = prev ? prev.repeats[prev.repeats.length - 1] ?? prev.entry : undefined;
+    if (prev && lastSend && prev.entry.source === e.source && prev.entry.by === e.by && askText(prev.entry) === askText(e) && e.time - lastSend.time <= windowMs) {
       prev.repeats.push(e);
       used.add(e);
+      verdict(prev);
       continue;
     }
     const mine = (c) => c.source === e.source && !used.has(c);
-    const seen = entries.filter((c) => c.kind === "chg" && mine(c) && c.time >= e.time && c.time - e.time <= windowMs);
-    const result = seen.find((c) => fulfils(e, c.to));
-    const between = result ? seen.filter((c) => c.time <= result.time && c !== result) : seen;
     const plans = entries.filter((p) => p.kind === "plan" && mine(p) && !p.d?.held && askText(p) === askText(e) && Math.abs(p.time - e.time) <= 120000);
-    for (const c of [...between, ...result ? [result] : [], ...plans])
-      used.add(c);
-    const item = {
-      kind: "cmd",
-      entry: e,
-      result,
-      plans,
-      between,
-      repeats: [],
-      status: result ? "applied" : now - e.time > windowMs ? "not-applied" : "waiting"
-    };
+    for (const p of plans)
+      used.add(p);
+    const item = { kind: "cmd", entry: e, result: undefined, plans, between: [], repeats: [], status: "waiting" };
+    verdict(item);
     items.push(item);
     prev = item;
   }
@@ -794,14 +844,15 @@ function pairEntries(entries, now, windowMs = 360000) {
   for (const e of entries)
     if (e.kind === "obs")
       items.push({ kind: "obs", entry: e });
-  const t = (i) => i.kind === "cmd" ? i.result?.time ?? i.entry.time : i.entry.time;
-  return items.sort((a, b) => t(b) - t(a));
+  return items.sort((a, b) => itemTime(b) - itemTime(a));
 }
+var itemTime = (i) => i.kind === "cmd" ? i.conf?.time ?? i.result?.time ?? i.entry.time : i.entry.time;
 var ME = "";
 function setMe(name) {
   ME = name;
 }
 var cap = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
+var ordinal = (n) => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;
 function relative(ms, now) {
   const m = Math.floor((now - ms) / 60000);
   if (m < 1)
@@ -1038,15 +1089,22 @@ function describe(i) {
   const cause = { kind: "automation", label: "Automation", text: reasonText(c) };
   const what = askText(c);
   const by = byText(c);
-  if (i.result) {
-    const s = Math.round((i.result.time - c.time) / 1000);
+  if (i.status === "applied") {
+    const done = i.conf?.time ?? i.result.time;
+    const s = Math.round((done - c.time) / 1000);
+    const tries = 1 + i.repeats.filter((r) => r.time <= done).length;
+    const note = tries >= 2 ? `applied on the ${ordinal(tries)} try` : s > 90 ? `applied in ${duration(done - c.time)}` : s >= 1 ? `applied in ${s} s` : "applied";
     const takeover = c.by === "watchdog";
-    return { tone: "normal", flag: takeover ? TAKEOVER : "", what, cause, by, note: s >= 1 ? `applied in ${s} s` : "applied", was: cmdWas(c, firstChange(i)), time: i.result.time, source: c.source, ...takeover ? { level: "caution" } : {} };
+    return { tone: "normal", flag: takeover ? TAKEOVER : "", what, cause, by, note, was: cmdWas(c, firstChange(i)), time: done, source: c.source, ...takeover ? { level: "caution" } : {} };
   }
-  return i.status === "waiting" ? { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source } : { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
+  if (i.status === "waiting")
+    return { tone: "waiting", flag: "Waiting", what, cause, by, note: "", time: c.time, source: c.source };
+  if (i.status === "not-confirmed")
+    return { tone: "unconfirmed", flag: "Not confirmed", what, cause, by, note: "", time: c.time, source: c.source };
+  return { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
 }
 var isProblem = (i, r = describe(i), m = NO_META) => r.tone === "alert" || isTakeover(i) || i.kind === "chg" && i.entry.to === "Offline" && tierOf(i, m, r) === "prominent";
-var isTakeover = (i) => i.kind === "cmd" && i.entry.by === "watchdog" && !!i.result;
+var isTakeover = (i) => i.kind === "cmd" && i.entry.by === "watchdog" && i.status === "applied";
 function backInCharge(p, items) {
   const t = items.filter((i) => i.entry.source === p.entry.source && (i.kind === "cmd" || i.kind === "plan") && i.entry.by === "air_control" && i.entry.time > p.entry.time).map((i) => i.entry.time);
   return t.length ? Math.min(...t) : undefined;
@@ -1062,7 +1120,7 @@ function openProblem(items, now, hours = 24, metaOf = noMeta) {
       continue;
     const later = items.filter((i) => i.entry.source === p.entry.source && t(i) > t(p));
     const offline = p.kind === "chg";
-    const fixed = isTakeover(p) ? backInCharge(p, items) !== undefined : later.some((i) => offline ? i.kind === "chg" : i.kind === "cmd" && !!i.result);
+    const fixed = isTakeover(p) ? backInCharge(p, items) !== undefined : later.some((i) => offline ? i.kind === "chg" : i.kind === "cmd" && i.status === "applied");
     if (!fixed && (!worst || rank(p) < rank(worst)))
       worst = p;
   }
@@ -1166,6 +1224,7 @@ var historyCss = `
   .ev.quiet .w, .ev.quiet .what, .ev.quiet .tm { font-size: 14px; line-height: 20px; font-weight: 400; color: var(--secondary-text-color); }
   .ev.quiet .c { font-size: 13px; line-height: 18px; color: var(--secondary-text-color); }
   .ev.quiet .chev { --mdc-icon-size: 18px; }
+  .ev.quiet .lead { font-weight: 600; color: var(--secondary-text-color); } /* "Not confirmed:" leads, quietly */
   .ev .seg { white-space: nowrap; }
   .sub2 { font-size: .72em; position: relative; top: .22em; line-height: 0; margin-left: .03em; }
   .ev .chev { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
@@ -1213,7 +1272,7 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
 }
 var itemKey = (i) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
 function tierOf(i, m, r = describe(i)) {
-  if (i.kind === "plan" || i.kind === "run")
+  if (i.kind === "plan" || i.kind === "run" || r.tone === "unconfirmed")
     return "quiet";
   if (r.level || r.tone === "alert" || r.tone === "waiting")
     return "prominent";
@@ -1450,6 +1509,8 @@ function eventRecords(i, windowMs = 360000, now = Date.now()) {
     out.push({ t: i.entry.time + windowMs, kind: "Waiting", text: "for Winix to report the new state (about every 5 min)" });
   if (i.status === "not-applied")
     out.push({ t: i.entry.time + windowMs, kind: "Not applied", text: "no matching state seen within 6 min" });
+  if (i.status === "not-confirmed")
+    out.push({ t: i.entry.time + windowMs, kind: "Not confirmed", text: "nothing from the purifier within 6 min" });
   return out;
 }
 var eventSheetCss = `
@@ -1478,6 +1539,590 @@ function renderEventSheet(i, m, now, items = []) {
   const back = isTakeover(i) ? backInCharge(i, items) : undefined;
   const head = (was ? `<p class="shwas"><span aria-hidden="true">${esc(was.text)}</span><span class="vh">${esc(was.spoken)}</span></p>` : "") + (isTakeover(i) ? `<p class="shwas">${esc(back ? `Air control back in charge at ${clock(back)}` : "Air control not back in charge yet")}</p>` : "");
   return `<div class="sh"><div class="shh"><h2 id="sh-t" tabindex="-1">${esc(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"><p class="shsub">${esc(sub)}</p>${head}<ol class="rec" aria-label="Records">${recs}</ol></div></div>`;
+}
+
+// src/story.ts
+var CAP_MS = 12 * 3600000;
+var AIR_OPEN_MS = 60 * 60000;
+var FOLLOWED = ["pm25", "voc"];
+var VERDICT_MS = 360000;
+var SLOW_MS = 5000;
+var lower = (s) => s.toLowerCase();
+var isAutoState = (s) => s.startsWith("Auto");
+var away = (e) => !["auto", "notify", "clear", "plasmawave_off"].includes(lower(e.req)) && !lower(e.req).startsWith("auto") && !lower(e.req).startsWith("notify");
+var shadow = (p) => p.d?.mode === "shadow" || /shadow/i.test(p.by);
+var idsOf = (e) => {
+  const d = e.d ?? {};
+  const out = [];
+  if (typeof d.st === "number")
+    out.push(`st ${d.st}`);
+  if (typeof d.cid === "string")
+    out.push(`cid ${d.cid}`);
+  if (typeof d.n === "number")
+    out.push(`try ${d.n}`);
+  if (d.opt === 1 || d.state_source === "optimistic")
+    out.push("opt");
+  return out;
+};
+var hasIds = (e) => idsOf(e).some((x) => x.startsWith("st ") || x.startsWith("cid "));
+var reading = (x) => Number.isInteger(x) || Math.abs(x) >= 100 ? String(Math.round(x)) : String(Math.round(x * 10) / 10);
+var peak = (x) => Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10);
+function gap(ms) {
+  if (ms < 1000)
+    return `${Math.max(0.1, Math.round(ms / 100) / 10)} s`;
+  if (ms < 60000)
+    return `${Math.round(ms / 1000)} s`;
+  return duration(ms);
+}
+var short = (state) => {
+  const a = parseActivity(state);
+  if (!a)
+    return state;
+  return a.mode === "Auto" ? "Auto" : a.speed.replace(/ speed$/, "");
+};
+var ordinal2 = (n) => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;
+var cap1 = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
+var clockS2 = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+var clockMs = (ms) => clockS2(ms).replace(/(:\d{2})(?!.*:\d{2})/, `$1.${String(Math.floor(ms) % 1000).padStart(3, "0")}`);
+function say(x) {
+  return x.replace(/ · /g, ", ").replace(/ → /g, " to ").replace(/–/g, " to ").replace(/µg\/m³/g, "micrograms per cubic metre").replace(/[\s\u00a0]*≥[\s\u00a0]*/g, " at or above ").replace(/[\s\u00a0]+<[\s\u00a0]+/g, " below ").replace(/₂/g, "2").replace(/\b(\d+(?:\.\d+)?) s\b/g, (_, n) => `${n} ${n === "1" ? "second" : "seconds"}`).replace(/\b(\d+) min\b/g, (_, n) => `${n} ${n === "1" ? "minute" : "minutes"}`).replace(/\b(\d+) h\b/g, (_, n) => `${n} ${n === "1" ? "hour" : "hours"}`);
+}
+var metaBy = (metaOf) => (source) => metaOf({ kind: "chg", entry: { kind: "chg", time: 0, from: "", to: "", why: "", source } });
+function airOf(entries, room, meta, now) {
+  const by = new Map;
+  for (const o of entries) {
+    if (o.kind !== "obs" || !FOLLOWED.includes(o.what) || meta(o.source).room !== room)
+      continue;
+    const key = `${o.what}|${o.since ?? o.time}`;
+    const a = by.get(key) ?? { what: o.what, room, open: o.since ?? o.time };
+    if (o.dir === "down")
+      a.down = o;
+    else
+      a.up = o;
+    by.set(key, a);
+  }
+  const out = [...by.values()];
+  for (const a of out) {
+    if (a.down)
+      a.close = a.down.time;
+    else if (a.up && a.up.time + AIR_OPEN_MS <= now)
+      a.close = a.up.time + AIR_OPEN_MS;
+  }
+  return out.sort((x, y) => x.open - y.open);
+}
+function buildStories(entries, items, metaOf, now, windowStart, opts = {}) {
+  const meta = metaBy(metaOf);
+  const stories = [];
+  const sources = [...new Set(entries.map((e) => e.source ?? ""))].filter((x) => !opts.only || opts.only(x));
+  const maps = cmdMaps(items);
+  for (const src of sources) {
+    const source = src || undefined;
+    const m = meta(source);
+    const P = entries.filter((e) => (e.source ?? "") === src && e.kind !== "obs").sort((a, b) => a.time - b.time);
+    if (!(m.type === "purifier" || m.type === "" && P.some((e) => e.kind === "cmd")))
+      continue;
+    const monitor = m.monitor || m.room;
+    const air = airOf(entries, monitor, meta, now);
+    const cmds = P.filter((e) => e.kind === "cmd");
+    const echo = (c) => isEcho(c, cmds.find((e) => c.time >= e.time && c.time - e.time <= ECHO_MS));
+    const person = (c) => {
+      const k = causeOf(c).kind;
+      if (k === "person")
+        return true;
+      return (k === "unit" || k === "outside") && !cmds.some((e) => c.time >= e.time && c.time - e.time <= VERDICT_MS);
+    };
+    const trigger = (e) => (e.kind === "cmd" || e.kind === "plan") && away(e) && !(e.kind === "plan" && e.d?.held === "satisfied") || e.kind === "chg" && person(e) && !isAutoState(e.to) && e.to !== "Off" && e.to !== "Offline" || e.kind === "chg" && windowStart !== undefined && e.time <= windowStart + 1000 && !!parseActivity(e.to) && !isAutoState(e.to);
+    let cur;
+    const startOf = (t) => Math.min(t, ...air.filter((a) => a.open <= t && (a.close ?? Infinity) >= t).map((a) => a.open));
+    const over = (c, t) => {
+      const auto = c.inAuto ?? (c.echoAuto !== undefined && t - c.echoAuto > VERDICT_MS ? c.echoAuto : undefined);
+      if (auto !== undefined) {
+        let end = auto;
+        for (let changed = true;changed && end !== undefined; ) {
+          changed = false;
+          for (const a of air) {
+            if (end === undefined || a.open > end || a.close !== undefined && a.close <= end)
+              continue;
+            end = a.close;
+            changed = true;
+          }
+        }
+        if (end !== undefined && end - c.start <= CAP_MS && end < t)
+          return { at: end, why: "auto" };
+      }
+      if (t - c.start > CAP_MS)
+        return { at: c.start + CAP_MS, why: "cap" };
+      return;
+    };
+    const close = (c, end, why) => {
+      stories.push(finish(c, end, why));
+      cur = undefined;
+    };
+    const finish = (c, end, why) => {
+      const until = end ?? now;
+      const inAir = air.filter((a) => a.open <= until && (a.close ?? Infinity) >= c.start);
+      const start = Math.min(c.start, ...inAir.map((a) => a.open));
+      const cut = windowStart !== undefined && (start < windowStart || c.members.some((e) => e.time <= windowStart + 1000));
+      const starts = P.filter((e) => e.kind === "start" && e.time <= start);
+      const ver = starts.length ? { at: starts[starts.length - 1].time, v: Object.assign({}, ...starts.map((s) => s.v)) } : undefined;
+      const s = {
+        source: src,
+        meta: m,
+        monitor,
+        start,
+        end,
+        ended: why,
+        backInAuto: c.inAuto ?? c.echoAuto,
+        members: c.members,
+        air: inAir,
+        cut,
+        windowStart,
+        days: opts.days ?? (windowStart !== undefined ? Math.round((now - windowStart) / 86400000) : undefined),
+        steps: [],
+        mixed: c.members.some(hasIds),
+        versions: ver
+      };
+      s.steps = stepsOf(s, maps, P, echo, person, now);
+      return s;
+    };
+    for (const e of P) {
+      if (cur) {
+        const x = over(cur, e.time);
+        if (x)
+          close(cur, x.at, x.why);
+      }
+      if (!cur) {
+        if (trigger(e))
+          cur = { trigger: e, start: startOf(e.time), members: [e] };
+        continue;
+      }
+      cur.members.push(e);
+      if ((e.kind === "cmd" || e.kind === "plan") && away(e))
+        cur.inAuto = cur.echoAuto = undefined;
+      if (e.kind === "conf" && isAutoState(e.to))
+        cur.inAuto ??= e.time;
+      if (e.kind !== "chg")
+        continue;
+      if (person(e)) {
+        close(cur, e.time, "person");
+        if (trigger(e))
+          cur = { trigger: e, start: e.time, members: [e] };
+        continue;
+      }
+      if (e.to === "Offline") {
+        close(cur, e.time, "offline");
+        continue;
+      }
+      if (e.to === "Off") {
+        close(cur, e.time, "off");
+        continue;
+      }
+      if (isAutoState(e.to)) {
+        if (echo(e))
+          cur.echoAuto ??= e.time;
+        else
+          cur.inAuto ??= e.time;
+      } else
+        cur.inAuto = cur.echoAuto = undefined;
+    }
+    if (cur) {
+      const x = over(cur, now);
+      close(cur, x?.at, x?.why);
+    }
+  }
+  return stories;
+}
+function cmdMaps(items) {
+  const itemOf = new Map;
+  const repeatOf = new Map;
+  for (const i of items) {
+    if (i.kind !== "cmd")
+      continue;
+    itemOf.set(i.entry, i);
+    i.repeats.forEach((r, k) => repeatOf.set(r, { item: i, k }));
+  }
+  return { itemOf, repeatOf };
+}
+function stepsOf(s, { itemOf, repeatOf }, P, echo, person, now) {
+  const steps = [];
+  const used = new Set;
+  const shared = s.monitor !== s.meta.room && !!s.meta.room;
+  const room = s.meta.room;
+  for (const a of s.air) {
+    const label = readingLabel(a.what);
+    const unit = readingUnit(a.what);
+    const nums = (from, to) => `${label} ${reading(from)} → ${reading(to)}${unit ? " " + unit : ""}`;
+    const where = shared ? `In the ${s.monitor}, the ${room}'s monitor` : "";
+    if (a.up) {
+      const noticed = a.up.since !== undefined ? `noticed at ${clockS2(a.up.time)}` : "";
+      steps.push({ t: a.open, kind: "air", name: "Air rose", what: nums(a.up.from, a.up.to), notes: [cap1([where, noticed].filter(Boolean).join(" · "))].filter(Boolean), records: [{ e: a.up, label: "Air rose" }] });
+    }
+    if (a.down && (s.end === undefined || a.down.time <= s.end)) {
+      const after = `${duration(a.down.time - a.open)} after it rose`;
+      steps.push({ t: a.down.time, kind: "air", name: "Air back down", what: nums(a.down.from, a.down.to), notes: [cap1([shared ? `In the ${s.monitor}` : "", after].filter(Boolean).join(" · "))], records: [{ e: a.down, label: "Air back down" }] });
+    }
+  }
+  let lastV = s.versions?.v;
+  for (const e of s.members) {
+    if (used.has(e))
+      continue;
+    used.add(e);
+    if (s.windowStart !== undefined && e.time <= s.windowStart + 1000 && (e.kind === "chg" || e.kind === "cmd" || e.kind === "plan")) {
+      const what = e.kind === "chg" ? `Purifier already on ${e.to}` : e.kind === "cmd" ? `Command already sent: ${askText(e)}` : `${byText({ ...e, d: { ...e.d, mode: undefined } })} had already chosen ${askText(e)}${shadow(e) ? ", shadow mode" : ""}`;
+      const it = e.kind === "cmd" ? itemOf.get(e) : undefined;
+      for (const c of it ? [...it.between, ...it.result ? [it.result] : [], ...it.conf ? [it.conf] : []] : [])
+        used.add(c);
+      steps.push({ t: e.time, kind: "device", name: "Before these records", what, notes: [`The loaded ${s.days ?? 10} days begin here`], records: [{ e, label: "Before these records" }] });
+      continue;
+    }
+    if (e.kind === "plan") {
+      const ask = askText(e);
+      const why = reasonText(e);
+      const who = byText({ ...e, d: { ...e.d, mode: undefined } });
+      if (shadow(e)) {
+        steps.push({
+          t: e.time,
+          kind: "plan",
+          name: "",
+          quiet: true,
+          what: `${who} would have chosen ${ask}`,
+          notes: [["Not sent, shadow mode", why].filter(Boolean).join(" · ")],
+          spoken: `${clockS2(e.time)}. Not sent: ${who} would have chosen ${ask}, shadow mode.${why ? ` ${say(why)}.` : ""}`,
+          records: [{ e, label: `${who} would have chosen ${ask}` }]
+        });
+      } else if (heldText(e.d ?? {})) {
+        steps.push({ t: e.time, kind: "plan", name: "", quiet: true, what: `Not sent: ${ask}`, notes: [[cap1(heldText(e.d ?? {})), why].filter(Boolean).join(" · ")], records: [{ e, label: `${who}: not sent` }] });
+      } else if (e.d?.held !== "satisfied") {
+        steps.push({ t: e.time, kind: "plan", name: `${who} chose`, what: [ask, why].filter(Boolean).join(" · "), notes: [], records: [{ e, label: `${who} chose` }] });
+      }
+      continue;
+    }
+    if (e.kind === "cmd") {
+      steps.push(...cmdSteps(e, itemOf.get(e), repeatOf.get(e), steps, P, used, echo, now));
+      continue;
+    }
+    if (e.kind === "chg") {
+      const cause = causeOf(e).text;
+      if (person(e)) {
+        const ends = s.ended === "person" && e.time === s.end;
+        steps.push({ t: e.time, kind: "person", name: "Person changed", what: diffActivity(e.from, e.to), notes: [cause, ends ? "The story ends here; Air control's next step starts a new one" : ""].filter(Boolean), records: [{ e, label: "Person changed" }] });
+      } else if (e.to === "Offline" || e.to === "Off") {
+        steps.push({ t: e.time, kind: "device", name: "Purifier", what: e.to === "Off" ? "Turned off" : "Went offline", notes: [cause].filter(Boolean), records: [{ e, label: "Purifier" }] });
+      } else if (echo(e)) {
+        steps.push({ t: e.time, kind: "report", name: "", quiet: true, what: `Home Assistant showed ${short(e.to)}`, notes: ["Its own display, not a report from the purifier"], records: [{ e, label: "Home Assistant's display" }] });
+      } else if (causeOf(e).kind === "auto") {
+        steps.push({ t: e.time, kind: "auto", name: "", quiet: true, what: e.to, notes: ["Winix Auto"], spoken: `${clockS2(e.time)}. Purifier reported: ${say(e.to)}. Winix Auto.`, records: [{ e, label: "Purifier reported (Winix Auto)" }] });
+      } else {
+        steps.push({ t: e.time, kind: "report", name: "Purifier reported", what: e.to, notes: [cause].filter(Boolean), records: [{ e, label: "Purifier reported" }] });
+      }
+      continue;
+    }
+    if (e.kind === "start") {
+      const changed = Object.entries(e.v).filter(([k, v]) => lastV && lastV[k] !== undefined && lastV[k] !== v);
+      lastV = { ...lastV ?? {}, ...e.v };
+      if (changed.length)
+        steps.push({ t: e.time, kind: "version", name: "Updated", what: changed.map(([k, v]) => `${COMPONENT[k] ?? k} ${v}`).join(" · "), notes: [], records: [{ e, label: "Updated" }] });
+    }
+  }
+  steps.sort((a, b) => a.t - b.t);
+  for (const [k, st] of steps.entries()) {
+    if (!st.gapFrom)
+      continue;
+    const prev = steps.slice(0, k).reverse().find((p) => ["air", "plan", "cmd", "report", "auto", "person", "device"].includes(p.kind));
+    const g = prev ? `${gap(st.t - prev.t)} after ${follows(prev)}` : "";
+    st.notes[0] = [st.by, g].filter(Boolean).join(" · ");
+    if (!st.notes[0])
+      st.notes.shift();
+  }
+  if (s.mixed) {
+    for (const st of steps)
+      if (!["air", "verdict", "servers", "version"].includes(st.kind) && st.records.length && !st.records.some((r) => hasIds(r.e))) {
+        if (st.notes.length)
+          st.notes[0] = `${st.notes[0]} · linked by time`;
+        else
+          st.notes.push("Linked by time");
+      }
+  }
+  return steps;
+}
+var COMPONENT = { ha: "Home Assistant", air_control: "Air control", winix: "Winix", card: "This card", swipe: "Swipe navigation", generator: "Generator" };
+function follows(p) {
+  if (p.kind === "air")
+    return p.name === "Air rose" ? "the air rose" : "the air went back down";
+  if (p.kind === "plan")
+    return p.quiet ? p.what.startsWith("Not sent") ? "Air control's decision not to send" : "Air control's shadow plan" : "Air control's decision";
+  if (p.kind === "cmd")
+    return "the command before";
+  if (p.kind === "person")
+    return "the person's change";
+  if (p.kind === "device")
+    return "the purifier's report";
+  return "the purifier's report";
+}
+function cmdSteps(e, item, rep, prior, P, used, echo, now) {
+  const out = [];
+  const ask = askText(e);
+  const why = reasonText(e);
+  const by = byText(e);
+  const n = typeof e.d?.n === "number" ? e.d.n : rep ? rep.k + 2 : 1;
+  const decided = prior.some((p) => p.kind === "plan" && !p.quiet && e.time - p.t >= 0 && e.time - p.t <= 120000 && p.what.startsWith(ask));
+  const cmd = {
+    t: e.time,
+    kind: "cmd",
+    name: "Command sent",
+    what: n >= 2 ? `Resent: ${ask}, ${ordinal2(n)} try` : decided ? ask : [ask, why].filter(Boolean).join(" · "),
+    notes: [""],
+    gapFrom: true,
+    by,
+    records: [{ e, label: n >= 2 ? "Command sent again" : "Command sent" }]
+  };
+  out.push(cmd);
+  const cid = typeof e.d?.cid === "string" ? e.d.cid : "";
+  const trc = cid ? P.find((x) => x.kind === "trc" && x.cid === cid) : undefined;
+  if (trc) {
+    used.add(trc);
+    const d = trc.d;
+    const req = typeof d.req === "number" ? d.req : 0;
+    const ok = typeof d.ok === "number" ? d.ok : 0;
+    const ms = typeof d.ms === "number" ? d.ms : 0;
+    const reqs = `${req} ${req === 1 ? "request" : "requests"}`;
+    const secs = (x) => x < 1e4 ? `${Math.round(x / 100) / 10} s` : gap(x);
+    const got = typeof d.got === "string" && d.got ? short(cap1(d.got.split("/").pop() ?? "")) : "";
+    const rec = [{ e: trc, label: "Winix's servers" }];
+    if (d.none === 1 || req === 0)
+      out.push({ t: trc.time, kind: "servers", name: "Winix's servers", what: "No record within 7 min", notes: ["Air control found no trace of this command"], records: rec });
+    else if (typeof d.err === "string" && d.err)
+      out.push({ t: e.time + ms, kind: "servers", name: "Winix's servers", what: `Failed: ${d.err === "timeout" ? "no answer in time" : d.err === "http_5xx" ? "server error" : d.err}`, notes: [`${reqs}, ${ok} accepted`], records: rec });
+    else if (ms > SLOW_MS)
+      out.push({ t: e.time + ms, kind: "servers", name: "Winix's servers", what: `Slow: accepted after ${secs(ms)}`, notes: [[ok === req ? `${reqs}, all accepted` : `${reqs}, ${ok} accepted`, got ? `then reported ${got}` : ""].filter(Boolean).join(" · ")], records: rec });
+    else
+      cmd.notes.push(`Winix's servers accepted ${reqs} in ${secs(ms)}`);
+  }
+  const it = item ?? rep?.item;
+  if (!item)
+    return out;
+  const seen = [...it.between, ...it.result ? [it.result] : []];
+  const echoes = seen.filter((c) => echo(c));
+  for (const c of echoes) {
+    used.add(c);
+    cmd.records.push({ e: c, label: `Home Assistant showed ${short(c.to)}` });
+  }
+  if (echoes.length)
+    cmd.notes.push(`Home Assistant showed ${ask} at once`);
+  let said = false;
+  const resent = it.repeats.length ? it.repeats[0].time : undefined;
+  for (const c of seen.filter((x) => !echo(x))) {
+    used.add(c);
+    const cause = causeOf(c).text;
+    const last = [...it.repeats].reverse().find((r) => r.time <= c.time);
+    const after = last ? `${gap(c.time - last.time)} after the resend` : `${gap(c.time - e.time)} after the command`;
+    if (c === it.result) {
+      out.push({ t: c.time, kind: "report", name: "Purifier reported", what: c.to, notes: [[`${ask} applied, ${after}`, cause].filter(Boolean).join(" · ")], records: [{ e: c, label: "Purifier reported" }] });
+    } else if (!said && (it.status === "not-applied" || resent !== undefined && c.time < resent) && !fulfils(e, c.to)) {
+      said = true;
+      out.push({
+        t: c.time,
+        kind: "report",
+        name: "Purifier reported",
+        what: `Not applied: ${ask}, reported ${short(c.to)}`,
+        notes: [[after, cause].filter(Boolean).join(" · ")],
+        spoken: `${clockS2(c.time)}. Not applied: ${ask}. The purifier reported ${short(c.to)}, ${say(after)}${cause ? `, ${cause}` : ""}.`,
+        records: [{ e: c, label: "Purifier reported" }]
+      });
+    } else
+      out.push({ t: c.time, kind: "report", name: "Purifier reported", what: c.to, notes: [[after, cause].filter(Boolean).join(" · ")], records: [{ e: c, label: "Purifier reported" }] });
+  }
+  if (it.conf) {
+    const c = it.conf;
+    used.add(c);
+    const last = [...it.repeats].reverse().find((r) => r.time <= c.time);
+    const after = last ? `${gap(c.time - last.time)} after the resend` : `${gap(c.time - e.time)} after the command`;
+    out.push({ t: c.time, kind: "report", name: "Purifier confirmed", what: ask, notes: [`Applied, confirmed ${after}`], records: [{ e: c, label: "Purifier confirmed" }] });
+  }
+  const sends = [e, ...it.repeats];
+  const lastSend = sends[sends.length - 1];
+  const next = P.find((x) => x.kind === "cmd" && x.time > lastSend.time && !sends.includes(x));
+  const cut = !!next && next.time < lastSend.time + VERDICT_MS;
+  const until = cut ? next.time - 1 : lastSend.time + VERDICT_MS;
+  const nothing = cut ? "Nothing from the purifier before the next command" : `Nothing from the purifier within 6 min of the ${it.repeats.length ? "resend" : "command"}`;
+  const reported = seen.some((c) => !echo(c));
+  if (!reported && (it.status === "not-applied" || it.status === "not-confirmed")) {
+    const flag = it.status === "not-applied" ? "Not applied" : "Not confirmed";
+    out.push({ t: until, kind: "verdict", name: "No report", quiet: it.status === "not-confirmed", what: `${flag}: ${ask}`, notes: [nothing], spoken: `${clockS2(until)}. ${flag}: ${ask}. ${say(nothing)}.`, records: [] });
+  }
+  if (it.status === "waiting")
+    out.push({ t: Math.min(now, until), kind: "verdict", name: "No report yet", what: `Waiting: ${ask}`, notes: ["Winix reports about every 5 min"], spoken: `Waiting: ${ask}. No report yet; Winix reports about every 5 minutes.`, records: [] });
+  return out;
+}
+function storyFor(i, stories) {
+  const own = (e) => stories.find((s) => s.members.includes(e));
+  if (i.kind === "obs") {
+    const inIt = (s) => s.air.some((a) => a.up === i.entry || a.down === i.entry);
+    return stories.find((s) => inIt(s) && s.source === (i.entry.source ?? "")) ?? stories.find(inIt);
+  }
+  if (i.kind === "run")
+    return i.members.map(own).find(Boolean);
+  return own(i.entry);
+}
+function storySummary(s, items, now) {
+  const parts = [];
+  for (const a of s.air) {
+    const top = a.up ? a.up.to : a.down ? a.down.from : undefined;
+    if (top !== undefined)
+      parts.push([a.open, `${readingLabel(a.what)} rose to ${peak(top)}${s.monitor !== s.meta.room && s.meta.room ? ` in the ${s.monitor}` : ""}`]);
+  }
+  const verdicts = new Map;
+  for (const i of items) {
+    if (i.kind !== "cmd" || !s.members.includes(i.entry))
+      continue;
+    const ask = askText(i.entry);
+    const w = i.status === "not-applied" ? "not applied" : i.status === "not-confirmed" ? "not confirmed" : i.status === "waiting" ? "waiting for the purifier" : "";
+    if (!w)
+      continue;
+    const k = `${ask}|${w}`;
+    const v = verdicts.get(k) ?? { t: i.entry.time, n: 0, text: `${ask} ${w}` };
+    v.n++;
+    verdicts.set(k, v);
+  }
+  for (const v of verdicts.values())
+    parts.push([v.t, v.n === 1 ? v.text : `${v.text} ${v.n === 2 ? "twice" : `${v.n} times`}`]);
+  if (s.ended === "auto" && s.backInAuto !== undefined)
+    parts.push([s.backInAuto, `back in Auto at ${clock(s.backInAuto)}`]);
+  const downs = s.air.filter((a) => a.down && (s.end === undefined || a.down.time <= s.end)).map((a) => a.down.time);
+  if (downs.length)
+    parts.push([Math.max(...downs), `air back down at ${clock(Math.max(...downs))}`]);
+  parts.sort((a, b) => a[0] - b[0]);
+  const body = parts.map((p) => p[1]).join(", ");
+  const len = duration((s.end ?? now) - s.start);
+  if (s.ended === "person")
+    return `Ended after ${len}: a person took over at ${clock(s.end)}${body ? `. ${cap1(body)}` : ""}`;
+  if (s.ended === "offline" || s.ended === "off")
+    return `Ended after ${len}: the purifier ${s.ended === "off" ? "was switched off" : "went offline"} at ${clock(s.end)}${body ? `. ${cap1(body)}` : ""}`;
+  if (s.ended === "cap")
+    return `Still going after 12 h${body ? `: ${body}` : ""}`;
+  if (s.ended === "auto")
+    return `Ended after ${len}${body ? `: ${body}` : ""}`;
+  const last = [...s.members].reverse().find((e) => e.kind === "chg");
+  const state = last ? isAutoState(last.to) ? "purifier in Auto" : parseActivity(last.to) ? `purifier on ${short(last.to)}` : `purifier ${lower(last.to)}` : "";
+  return `Still going after ${len}${body || state ? `: ${[body, state].filter(Boolean).join(", ")}` : ""}`;
+}
+var storyCss = `
+  .story { container: story / inline-size; }
+  .story .shh { border-bottom: 0; align-items: flex-start; }
+  .story .shh h2 { padding-top: 10px; }
+  .story .shb { position: relative; }
+  .story .stm { position: sticky; top: 0; z-index: 2; margin: 0 -16px; padding: 0 16px 12px; background: var(--card-background-color);
+                border-bottom: 1px solid var(--divider-color); }
+  .story .stm .shsub { padding-top: 0; }
+  .story .stn { margin: 0; padding: 12px 0 2px; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .story .stn + .stn { padding-top: 4px; }
+  .story ol.st { list-style: none; margin: 0; padding: 4px 0 8px; }
+  .story ol.st li { position: relative; display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 0 12px; padding: 10px 0; border-top: 1px solid var(--divider-color); }
+  .story ol.st li:first-child { border-top: 0; }
+  .story ol.st li[hidden] { display: none; }
+  .story .rt { font-size: 14px; line-height: 22px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .story .rb { display: flex; flex-direction: column; min-width: 0; }
+  .story .rk { font-size: 14px; line-height: 22px; font-weight: 600; }
+  .story .rx { font-size: 16px; line-height: 22px; overflow-wrap: break-word; }
+  .story .rn { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: break-word; }
+  .story .nb { white-space: nowrap; }
+  /* quiet steps (a shadow plan, Winix Auto, not confirmed): smaller and grey, still in words */
+  .story li.q { padding: 8px 0; }
+  .story li.q .rx { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .story li.q .rt { line-height: 20px; }
+  /* the tapped step: the words "This row", repeated by a bar in the gutter */
+  .story li.here::before { content: ""; position: absolute; left: -12px; top: 8px; bottom: 8px; width: 4px; border-radius: 2px; background: var(--primary-text-color); }
+  .story li.here .rt { color: var(--primary-text-color); font-weight: 600; }
+  .story .more, .story .dt { font: inherit; color: var(--primary-text-color); cursor: pointer; }
+  .story .more { align-self: flex-start; margin-top: 6px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 22px; font-size: 15px; font-weight: 600;
+                 background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); }
+  .story .more:focus-visible, .story .dt:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  /* Details: a full-width disclosure, closed */
+  .story .dt { display: flex; width: 100%; min-height: 48px; align-items: center; justify-content: space-between; gap: 8px; padding: 0; border: 0;
+               border-top: 1px solid var(--divider-color); background: none; font-size: 16px; font-weight: 600; text-align: left; }
+  .story .dt ha-icon { --mdc-icon-size: 22px; color: var(--secondary-text-color); }
+  .story .dts { padding: 0 0 8px; }
+  .story .ver { display: flex; flex-direction: column; margin: 0 0 8px; }
+  .story .vk, .story .rh { font-size: 14px; line-height: 20px; font-weight: 600; }
+  .story .vv { font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+  .story .raw { display: flex; flex-direction: column; padding: 10px 0; border-top: 1px solid var(--divider-color); }
+  .story .ri { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
+  .story .rj { display: block; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: rgba(var(--rgb-primary-text-color, 95,99,104), .06);
+               font: 13px/19px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--primary-text-color); white-space: pre-wrap; overflow-wrap: anywhere;
+               -webkit-user-select: text; user-select: text; }
+  /* large text (a narrow sheet in CSS pixels): the time goes above each step, and only the title stays pinned */
+  @container story (max-width: 300px) {
+    .story ol.st li { grid-template-columns: minmax(0, 1fr); }
+    .story .stm { position: static; margin: 0; padding: 8px 0 4px; border-bottom: 0; }
+    .story .shh { border-bottom: 1px solid var(--divider-color); flex-wrap: wrap; }
+  }
+`;
+var NB = " ";
+var dots = (x) => esc(x).replace(/ · /g, `${NB}· `).replace(/\b(WHO|EU|UBA) (\d)/g, `$1${NB}$2`).replace(/(\d) (µg\/m³|s\b|min\b|h\b|AM\b|PM\b)/g, `$1${NB}$2`).replace(/\b(usual|at) (\d|once)/g, `$1${NB}$2`).replace(/(\d{1,2}:\d{2}–\d{1,2}:\d{2}(?:\u00a0[AP]M)?)/g, `<span class="nb">$1</span>`);
+var FOLD_MIN = 3;
+function renderStorySheet(s, i, items, now, days = 10) {
+  const r = describe(i);
+  const title = [r.flag ? `${r.flag}: ${r.what}` : r.what, r.note].filter(Boolean).join(" · ");
+  const place = [placeOf(s.meta), dayHeading(r.time, now)].filter(Boolean).join(" · ");
+  const summary = storySummary(s, items, now);
+  const tapped = new Set(i.kind === "run" ? i.members : [i.entry]);
+  const steps = s.steps;
+  const here = steps.findIndex((st) => st.records.some((x) => tapped.has(x.e)));
+  const fold = steps.map(() => -1);
+  let g = 0;
+  for (let k = 0;k < steps.length; ) {
+    let j = k;
+    while (j < steps.length && steps[j].kind === "auto" && j !== 0 && j !== steps.length - 1 && j !== here)
+      j++;
+    if (j - k >= FOLD_MIN) {
+      for (let x = k;x < j; x++)
+        fold[x] = g;
+      g++;
+    }
+    k = Math.max(j, k + 1);
+  }
+  const li = (st, k) => {
+    const quiet = st.quiet ? "q" : "";
+    const isHere = k === here;
+    const head = st.name ? `<span class="rk">${dots(st.name)}${isHere ? `<span>${NB}· This row</span>` : ""}</span>` : isHere ? `<span class="rk">This row</span>` : "";
+    const lead = /^(Not applied|Not confirmed|Not sent|Slow|Failed|Waiting):/.test(st.what);
+    const said = st.spoken ?? `${clockS2(st.t)}. ${say(!st.name ? st.what : lead ? `${st.what}. ${st.name}` : `${st.name}: ${st.what}`)}.${st.notes.map((n) => ` ${say(n)}.`).join("")}`;
+    const spoken = isHere ? said.replace(/^[^.]*\. /, `${clockS2(st.t)}, this row. `) : said;
+    const cls = [quiet, isHere ? "here" : ""].filter(Boolean).join(" ");
+    const f = fold[k] >= 0 ? ` data-fold="${fold[k]}" hidden` : "";
+    return `<li${cls ? ` class="${cls}"` : ""}${isHere ? ' aria-current="step"' : ""}${f}><span class="vh">${esc(spoken)}</span><span class="rt" aria-hidden="true">${esc(clockS2(st.t))}</span><span class="rb" aria-hidden="true">${head}<span class="rx">${dots(st.what)}</span>${st.notes.map((n) => `<span class="rn">${dots(n)}</span>`).join("")}</span></li>`;
+  };
+  let html = "";
+  for (let k = 0;k < steps.length; k++) {
+    const gid = fold[k];
+    if (gid >= 0 && (k === 0 || fold[k - 1] !== gid)) {
+      const last = steps.findLastIndex((_, x) => fold[x] === gid);
+      const n = last - k + 1;
+      const text = `${n} changes by Winix Auto, ${clockRange(steps[k].t, steps[last].t)}`;
+      html += `<li class="q fold"><span class="rt">${esc(clockS2(steps[k].t))}</span><span class="rb"><span class="rx">${dots(text)}</span><button class="more" data-go="fold:${gid}" data-n="${n}">Show all ${n}</button></span></li>`;
+    }
+    html += li(steps[k], k);
+  }
+  const top = `<div class="stm"><p class="shsub">${dots(place)}</p><p class="shwas"><span aria-hidden="true">${dots(summary)}</span><span class="vh">${esc(say(summary))}</span></p></div>`;
+  const lines = (s.cut ? `<p class="stn">Earlier steps are older than ${days} days.</p>` : "") + (!s.mixed ? `<p class="stn">Linked by time, not by record.</p>` : "");
+  return `<div class="sh story"><div class="shh"><h2 id="sh-t" tabindex="-1">${dots(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${top}${lines}<ol class="st" aria-label="Steps">${html}</ol>${details(s)}</div></div>`;
+}
+function details(s) {
+  const v = s.versions;
+  const ver = v ? [...Object.entries(v.v).map(([k, x]) => `${COMPONENT[k] ?? k} ${x}`), `Started ${new Date(v.at).toLocaleDateString([], { month: "short", day: "numeric" })} at ${clock(v.at)}`] : ["Version not recorded"];
+  const rows = s.steps.flatMap((st) => st.records.map(({ e, label }) => {
+    const ids = idsOf(e);
+    const idText = ids.length ? ids.join(" · ") : e.kind === "obs" ? s.mixed ? "No ids: air rows are joined by monitor and time" : "No ids yet" : s.mixed ? "No ids: linked by time" : "No ids yet";
+    let fields = "";
+    try {
+      fields = Object.entries(JSON.parse(e.raw ?? "{}")).map(([k, x]) => `${k} ${typeof x === "object" ? JSON.stringify(x) : String(x)}`).join(", ");
+    } catch {
+      fields = e.raw ?? "";
+    }
+    const spoken = `${label}, ${clockMs(e.time)}. ${idText}. Record: ${fields}.`;
+    return `<div class="raw"><span class="vh">${esc(spoken)}</span><span class="rh" aria-hidden="true">${dots(`${clockMs(e.time)} · ${label}`)}</span><span class="ri" aria-hidden="true">${dots(idText)}</span><code class="rj" aria-hidden="true">${esc(e.raw ?? "").replace(/,/g, ",<wbr>")}</code></div>`;
+  }));
+  return `<button class="dt" data-go="details:" aria-expanded="false" aria-controls="st-dt"><span>Details</span><ha-icon icon="mdi:chevron-down"></ha-icon></button><div class="dts" id="st-dt" hidden><p class="ver"><span class="vk">Versions</span>${ver.map((x) => `<span class="vv">${dots(x)}</span>`).join("")}</p>${rows.join("")}</div>`;
 }
 
 // src/activity.ts
@@ -1679,14 +2324,42 @@ class HomeGlassCard extends HTMLElement {
         d.querySelector("#sh-t")?.focus();
       } else if (kind === "event") {
         const d = this.root.querySelector("dialog.sheet");
-        const all = this.historyItems();
+        const now = Date.now();
+        const entries = this.historyEntries();
+        const all = pairEntries(entries, now);
         const item = [...collapseRuns(all, this.metaOf()), ...all].find((i) => itemKey(i) === arg);
         if (!d || !item)
           return;
         this.opener = e.target.closest("[data-go]") ?? undefined;
-        d.innerHTML = renderEventSheet(item, this.metaOf()(item), Date.now(), all);
+        this.openerGo = go;
+        const story = storyFor(item, this.stories(entries, all, now));
+        d.innerHTML = story ? renderStorySheet(story, item, all, now, Math.round((this.config?.hours ?? 240) / 24)) : renderEventSheet(item, this.metaOf()(item), now, all);
         d.showModal();
         d.querySelector("#sh-t")?.focus();
+        const here = d.querySelector('[aria-current="step"]');
+        const body = d.querySelector(".shb");
+        if (here && body) {
+          const pin = d.querySelector(".stm");
+          const pinned = pin && getComputedStyle(pin).position === "sticky" ? pin.offsetHeight : 0;
+          if (here.offsetTop + here.offsetHeight > body.scrollTop + body.clientHeight)
+            body.scrollTop = Math.max(0, here.offsetTop - pinned - 8);
+        }
+      } else if (kind === "fold" || kind === "details") {
+        const b = e.target.closest("[data-go]");
+        const d = b.closest("dialog");
+        if (kind === "fold") {
+          const open = b.dataset.open !== "1";
+          b.dataset.open = open ? "1" : "";
+          d?.querySelectorAll(`[data-fold="${CSS.escape(arg)}"]`).forEach((x) => x.hidden = !open);
+          b.textContent = open ? "Show fewer" : `Show all ${b.dataset.n ?? ""}`.trim();
+        } else {
+          const open = b.getAttribute("aria-expanded") !== "true";
+          b.setAttribute("aria-expanded", String(open));
+          const x = d?.querySelector("#st-dt");
+          if (x)
+            x.hidden = !open;
+          b.querySelector("ha-icon")?.setAttribute("icon", open ? "mdi:chevron-up" : "mdi:chevron-down");
+        }
       } else if (kind === "close") {
         this.root.querySelector("dialog.sheet")?.close();
       } else if (kind === "run") {
@@ -1725,7 +2398,7 @@ class HomeGlassCard extends HTMLElement {
     if (!out || redrawControls) {
       const focused = this.root.activeElement;
       const key = focused?.dataset?.f;
-      this.root.innerHTML = `<style>${activityCss}${sheetCss}${eventSheetCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+      this.root.innerHTML = `<style>${activityCss}${sheetCss}${eventSheetCss}${storyCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
       this.wireSheet(this.root.querySelector("dialog.sheet"));
       if (key)
         this.root.querySelector(`[data-f="${key}"]`)?.focus();
@@ -1733,14 +2406,24 @@ class HomeGlassCard extends HTMLElement {
       out.innerHTML = results;
   }
   opener;
+  openerGo;
+  storyCache;
+  stories(entries, items, now) {
+    const key = [this.histStart, Math.floor(now / 60000), entries.length, ...this.logsOf().map((l) => this.hist[l.entity]?.at(-1)?.lc ?? "")].join("|");
+    if (this.storyCache?.key !== key)
+      this.storyCache = { key, stories: buildStories(entries, items, this.metaOf(), now, this.histStart, { days: Math.round((this.config?.hours ?? 240) / 24) }) };
+    return this.storyCache.stories;
+  }
   wireSheet(d) {
     d.addEventListener("click", (e) => {
       if (e.target === d)
         d.close();
     });
     d.addEventListener("close", () => {
-      const back = this.opener?.isConnected ? this.opener : this.root.querySelector('[data-go="sheet:limits"]');
+      const again = this.openerGo ? this.root.querySelector(`[data-go="${CSS.escape(this.openerGo)}"]`) : null;
+      const back = this.opener?.isConnected ? this.opener : again ?? this.root.querySelector('[data-go="sheet:limits"]');
       this.opener = undefined;
+      this.openerGo = undefined;
       back?.focus();
     });
   }
@@ -1778,13 +2461,16 @@ class HomeGlassCard extends HTMLElement {
       return c.activity?.logs ?? [];
     return c.logs?.length ? c.logs : [{ entity: c.entity, label: "" }];
   }
-  historyItems() {
+  historyEntries() {
     const c = this.config;
     const multi = c.layout === "home" || !!c.logs?.length;
-    return pairEntries(this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined, {
+    return this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined, {
       durations: (l.type ?? "purifier") === "purifier",
       windowStart: this.histStart
-    })), Date.now());
+    }));
+  }
+  historyItems() {
+    return pairEntries(this.historyEntries(), Date.now());
   }
   metaOf() {
     const by = new Map(this.logsOf().map((l) => [l.entity, { room: l.room ?? l.label ?? "", device: l.device ?? "", type: l.type ?? "", entity: l.target, monitor: l.monitor }]));
@@ -1867,7 +2553,7 @@ class HomeGlassCard extends HTMLElement {
     const items = this.historyItems();
     if (c.mode === "list" && this.root.querySelector("dialog.sheet[open]"))
       return;
-    this.root.innerHTML = `<style>${historyCss}${sheetCss}${eventSheetCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) + `<dialog class="sheet" aria-labelledby="sh-t"></dialog>` : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())}`;
+    this.root.innerHTML = `<style>${historyCss}${sheetCss}${eventSheetCss}${storyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) + `<dialog class="sheet" aria-labelledby="sh-t"></dialog>` : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())}`;
   }
   setConfig(config) {
     this.config = validate(config);

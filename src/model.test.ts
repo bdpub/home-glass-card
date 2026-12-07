@@ -326,11 +326,16 @@ describe("append-only purifier log (layout: history)", () => {
     expect(items[0]).toMatchObject({ kind: "cmd", status: "applied" });
     expect(summary(items, now)).toBe("Turbo. PM2.5 32 µg/m³ ≥ EU limit 25. 58 min ago");
   });
-  test("a command with no observed change: waiting within 6 minutes (Winix's cloud is polled ~5 min), then not applied", () => {
+  test("a command with no observed change: waiting within 6 minutes (Winix's cloud is polled ~5 min), then not confirmed", () => {
     const e = parseEntries([cmd("Turbo", "PM2.5 alert", 100)]);
     expect(pairEntries(e, (T0 + 400) * 1000)[0]).toMatchObject({ status: "waiting" });
-    expect(pairEntries(e, (T0 + 500) * 1000)[0]).toMatchObject({ status: "not-applied" });
-    expect(summary(pairEntries(e, (T0 + 500) * 1000), (T0 + 500) * 1000)).toBe("Not applied: Turbo. PM2.5 alert. 6 min ago");
+    expect(pairEntries(e, (T0 + 500) * 1000)[0]).toMatchObject({ status: "not-confirmed" });
+    expect(summary(pairEntries(e, (T0 + 500) * 1000), (T0 + 500) * 1000)).toBe("Not confirmed: Turbo. PM2.5 alert. 6 min ago");
+    // an echo marked as such is still only Home Assistant's display: not confirmed; a report of another state: not applied
+    const opt = parseEntries([cmd("Turbo", "PM2.5 alert", 100), row({ t: "chg", from: "Auto · Low speed", to: "Manual · Turbo", src: "", opt: 1 }, 101)]);
+    expect(summary(pairEntries(opt, (T0 + 500) * 1000), (T0 + 500) * 1000)).toBe("Not confirmed: Turbo. PM2.5 alert. 6 min ago");
+    const other = parseEntries([cmd("Turbo", "PM2.5 alert", 100), row({ t: "chg", from: "Auto · Low speed", to: "Manual · Low speed", src: "winix_unit" }, 105)]);
+    expect(summary(pairEntries(other, (T0 + 500) * 1000), (T0 + 500) * 1000)).toBe("Not applied: Turbo. PM2.5 alert. 6 min ago");
   });
   test("a hand-back seen 5½ min later (one Winix poll) still counts as applied", () => {
     const e = parseEntries([cmd("Auto", "x", 0), chg("Manual · Medium speed", "Auto · Sleep speed", "", 337)]);
@@ -344,7 +349,7 @@ describe("append-only purifier log (layout: history)", () => {
   test("a change long after a command is not its result; newest first", () => {
     const items = pairEntries(parseEntries([cmd("Auto", "PM2.5 8 µg/m³ < 10", 0), chg("Auto · Low speed", "Auto · Medium speed", "Winix Auto (odor)", 900)]), now);
     expect(items.map((i) => i.kind)).toEqual(["chg", "cmd"]);
-    expect(items[1]).toMatchObject({ status: "not-applied" });
+    expect(items[1]).toMatchObject({ status: "not-confirmed" });
   });
   test("presentation: the button and the list say the same thing; labels and status words are visible", () => {
     const items = pairEntries(parseEntries([cmd("Turbo", "PM2.5 32 µg/m³ ≥ EU limit 25", 100), chg("Auto · Low speed", "Manual · Turbo", "", 102)]), now);
@@ -355,7 +360,7 @@ describe("append-only purifier log (layout: history)", () => {
     const list = renderHistoryList(items, now, "Living Room purifier activity log");
     expect(list).toContain('<span class="what">Turbo</span>');
     expect(list).toContain("Purifiers follow PM2.5 · applied in 2 s");
-    const failed = renderHistoryList(pairEntries(parseEntries([cmd("Turbo", "x", 0)]), now), now, "h");
+    const failed = renderHistoryList(pairEntries(parseEntries([cmd("Turbo", "x", 0), row({ t: "chg", from: "Auto · Low speed", to: "Manual · Low speed", src: "winix_unit" }, 5)]), now), now, "h");
     expect(failed).toContain('<span class="w"><span class="lead alert">Not applied:</span> <span class="what">Turbo</span>');
     // the Status tile: current state first, then why and when; a tap opens the log
     const st = renderHistoryButton(items, now, "Activity log", "path:/x", { text: "On · Manual · Turbo", on: true });
@@ -379,7 +384,7 @@ describe("house-wide Activity (several logs merged)", () => {
   const row = (o: object, t: number) => ({ s: JSON.stringify(o), lc: T0 + t });
   const now = (T0 + 3600) * 1000;
   test("each entry says where; a command pairs only with a change from the same device", () => {
-    const lr = parseEntries([row({ t: "cmd", req: "Turbo", why: "PM2.5 32 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 100)], "Living Room purifier");
+    const lr = parseEntries([row({ t: "cmd", req: "Turbo", why: "PM2.5 32 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 100), row({ t: "chg", from: "Auto · Low speed", to: "Manual · Low speed", src: "winix_unit" }, 105)], "Living Room purifier");
     const br = parseEntries([row({ t: "chg", from: "Auto · Low speed", to: "Auto · Medium speed", why: "Winix Auto (odor)" }, 101)], "Bedroom purifier");
     const items = pairEntries([...lr, ...br], now);
     expect(items.map((i) => i.kind)).toEqual(["chg", "cmd"]); // the bedroom change is not the living room command's result

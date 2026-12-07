@@ -7,7 +7,7 @@ const r = (o: object, t: number) => ({ s: JSON.stringify(o), lc: T0 + t });
 const now = (T0 + 600) * 1000;
 const items = pairEntries(
   [
-    ...parseEntries([r({ t: "cmd", req: "Turbo", why: "PM2.5 28 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 0)], "Living Room"),
+    ...parseEntries([r({ t: "cmd", req: "Turbo", why: "PM2.5 28 µg/m³ ≥ EU limit 25", by: "Purifiers follow PM2.5" }, 0), r({ t: "chg", from: "Auto · Low speed", to: "Manual · Low speed", src: "winix_unit" }, 5)], "Living Room"),
     ...parseEntries([r({ t: "chg", from: "Auto · Low speed", to: "Offline", why: "went offline (power or Wi-Fi)" }, 10)], "Bedroom"),
     ...parseEntries([r({ t: "chg", from: "Auto · Low speed", to: "Auto · Sleep speed", why: "Winix Auto (odor)" }, 20)], "Kids' Room"),
     ...parseEntries([r({ t: "plan", req: "High", why: "PM2.5 105", by: "Air control (shadow)" }, 30)], "Living Room"),
@@ -56,7 +56,7 @@ test("Home shows a problem only while it is unresolved", () => {
   const at = (o: object, t: number, src: string) => parseEntries([{ s: JSON.stringify(o), lc: T + t }], src);
   const off = at({ t: "chg", from: "Auto · Low speed", to: "Offline", why: "went offline (power or Wi-Fi)" }, 0, "Bedroom");
   const back = at({ t: "chg", from: "Offline", to: "Auto · Low speed", why: "reconnected" }, 60, "Bedroom");
-  const failed = at({ t: "cmd", req: "Turbo", why: "PM2.5 28", by: "P" }, 0, "Living Room");
+  const failed = [...at({ t: "cmd", req: "Turbo", why: "PM2.5 28", by: "P" }, 0, "Living Room"), ...at({ t: "chg", from: "Auto · Low speed", to: "Manual · Low speed", src: "winix_unit" }, 5, "Living Room")];
   const ok = [...at({ t: "cmd", req: "Auto", why: "PM2.5 8", by: "P" }, 600, "Living Room"), ...at({ t: "chg", from: "Manual · Turbo", to: "Auto · Low speed", why: "" }, 602, "Living Room")];
   const n = (T + 900) * 1000;
   expect(openProblem(pairEntries(off, n), n)?.entry.source).toBe("Bedroom");
