@@ -10,6 +10,7 @@ import { type Story, buildStories, renderStorySheet, storyCss, storyFor } from "
 import { type Filter, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 import { esc } from "./util";
+import { type WinState, type WinUi, WIN_LIVE, fixAnnounce, parseWinRows, renderWindowsSheet, renderWindowsTile, rowsBefore, rowsWritten, tileText, undoTargets, windowState, windowsCss } from "./windows";
 
 interface Hass {
   states: States;
@@ -126,9 +127,22 @@ class HomeGlassCard extends HTMLElement {
         window.dispatchEvent(new CustomEvent("location-changed"));
       } else if (kind === "more-info") {
         this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: arg }, bubbles: true, composed: true }));
+      } else if (kind === "sheet" && arg === "windows") {
+        const d = this.root.querySelector<HTMLDialogElement>("dialog.sheet");
+        if (!d || !this._hass || !this.config?.windows) return;
+        this.opener = (e.target as HTMLElement).closest<HTMLElement>("[data-go]") ?? undefined;
+        this.openerGo = go;
+        this.winUi = {};
+        this.sheetKind = "windows";
+        d.innerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now()) + WIN_LIVE;
+        d.showModal();
+        d.querySelector<HTMLElement>("#sh-t")?.focus();
+      } else if (kind === "win-set" || kind === "win-undo" || kind === "win-fix") {
+        this.onWindow(kind, arg);
       } else if (kind === "sheet") {
         const d = this.root.querySelector<HTMLDialogElement>("dialog.sheet");
         if (!d || !this._hass || !this.config) return;
+        this.sheetKind = "limits";
         // content is a snapshot taken on open; hass updates re-render the page behind it, not the sheet
         d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "");
         d.showModal();
@@ -229,11 +243,158 @@ class HomeGlassCard extends HTMLElement {
     if (this.storyCache?.key !== key) this.storyCache = { key, stories: buildStories(entries, items, this.metaOf(), now, this.histStart, { days: Math.round((this.config?.hours ?? 240) / 24) }) };
     return this.storyCache.stories;
   }
+  // ---- the window buttons (#43): a record only; the switch records an event, Fix the record a correction ----
+  private sheetKind?: "limits" | "windows";
+  private winUi: WinUi = {};
+  private winTimer?: number;
+  /** Each configured window's state: the helper says open or closed; its log says since when and how it is known. */
+  private windowStates(now = Date.now()): WinState[] {
+    const w = this.config?.windows;
+    const h = this._hass;
+    if (!w || !h) return [];
+    return w.items.map((c) => windowState(c, h.states[c.entity]?.state, parseWinRows(c.log ? (this.hist[c.log] ?? []) : []), now, h.user?.name ?? ""));
+  }
+  /** Redraw the open Windows sheet, keeping its scroll and the focused control (minute ticks never redraw it). */
+  private refreshWindows(focus?: string) {
+    const d = this.root.querySelector<HTMLDialogElement>("dialog.sheet");
+    if (!d?.open || this.sheetKind !== "windows") return;
+    const top = d.querySelector<HTMLElement>(".shb")?.scrollTop ?? 0;
+    const had = focus ?? (this.root.activeElement as HTMLElement | null)?.dataset?.go;
+    const sh = d.querySelector<HTMLElement>(".wsh");
+    if (sh) sh.outerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now()); // the live region stays
+    else d.innerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now()) + WIN_LIVE;
+    // an announcement is spoken once: set on the region that was already there, then forgotten
+    if (this.winUi.announce) {
+      const live = d.querySelector<HTMLElement>(".wlive");
+      if (live) live.textContent = this.winUi.announce;
+      this.winUi.announce = undefined;
+    }
+    const b = d.querySelector<HTMLElement>(".shb");
+    if (b) b.scrollTop = top;
+    const f = focus === "#sl-t" ? d.querySelector<HTMLElement>("#sl-t") : had ? d.querySelector<HTMLElement>(`[data-go="${CSS.escape(had)}"]`) : null;
+    f?.focus();
+  }
+  private onWindow(kind: string, arg: string) {
+    const h = this._hass;
+    const w = this.config?.windows;
+    if (!h || !w) return;
+    const [script, service] = (w.fix ?? "script.window_fix").split(".");
+    const states = this.windowStates();
+    const byId = (id: string) => states.find((s) => s.cfg.id === id);
+    // the log's rows at the tap: Undo never names one of these
+    const had = (id: string) => {
+      const log = w.items.find((x) => x.id === id)?.log;
+      return rowsBefore(parseWinRows(log ? (this.hist[log] ?? []) : []));
+    };
+    // `of`: the row's at in seconds exactly as the row has it (the script matches it exactly)
+    const fix = (id: string, what: string, of?: number) => Promise.resolve(h.callService?.(script!, service!, { window: id, fix: what, ...(of !== undefined ? { of } : {}) }));
+    const failAfter = (id: string, focus: string) => {
+      clearTimeout(this.winTimer);
+      this.winTimer = window.setTimeout(() => {
+        if (this.winUi.status?.id !== id || this.winUi.status.kind !== "saving") return;
+        this.winUi = { status: { id, kind: "failed", text: "Not saved: try again" }, announce: "Not saved: try again" };
+        this.refreshWindows(focus);
+      }, 10_000);
+    };
+    if (kind === "win-set") {
+      // the switch: turn_on / turn_off (never toggle); "Saving…" until the helper says so, "Not saved" after 10 s
+      const [id, to] = arg.split(":") as [string, "open" | "closed"];
+      const s = byId(id);
+      if (!s || s.state === to || this.winUi.saving) return;
+      this.winUi = { saving: { id, to, since: Date.now(), before: had(id) } };
+      void h.callService?.("input_boolean", to === "open" ? "turn_on" : "turn_off", { entity_id: s.cfg.entity });
+      clearTimeout(this.winTimer);
+      this.winTimer = window.setTimeout(() => {
+        if (this.winUi.saving?.id !== id) return;
+        this.winUi = { status: { id, kind: "failed", text: "Not saved: try again" }, announce: "Not saved: try again" };
+        this.refreshWindows(`win-set:${id}:${to}`);
+      }, 10_000);
+      this.refreshWindows(`win-set:${id}:${to}`);
+    } else if (kind === "win-undo") {
+      const s = byId(arg);
+      if (!s) return;
+      const st = this.winUi.status;
+      const ofs = st?.id === arg && st.kind === "saved" ? st.ofs : undefined;
+      if (!ofs?.length) return; // the rows aren't in the log yet: nothing to name
+      // the whole change: every row it wrote, newest first, one after the other (the script is queued; each undo
+      // restores the state before its row), so a two-row correction ends where the record was before it
+      const back = st!.text === "Recorded" ? `Undone: back to ${s.state === "open" ? "closed" : "open"}` : "Undone";
+      const focus = `win-set:${arg}:${s.state === "open" ? "closed" : "open"}`;
+      this.winUi = { status: { id: arg, kind: "saving", text: "Saving…" } };
+      this.refreshWindows(focus);
+      void (async () => {
+        try {
+          for (const of of ofs) await fix(arg, "undo", of);
+          this.winUi = { status: { id: arg, kind: "undone", text: back }, announce: `${s.cfg.label ?? s.cfg.name}: ${back.toLowerCase()}` };
+        } catch {
+          this.winUi = { status: { id: arg, kind: "failed", text: "Not undone: try again" }, announce: "Not undone: try again" };
+        }
+        this.refreshWindows(focus);
+      })();
+    } else if (kind === "win-fix") {
+      const [step, id, what] = arg.split(":");
+      if (step === "open") { this.winUi = { over: { step: "pick" } }; this.refreshWindows("#sl-t"); }
+      else if (step === "close") { this.winUi = {}; this.refreshWindows("win-fix:open"); }
+      else if (step === "back") { this.winUi = { over: { step: "pick" } }; this.refreshWindows("#sl-t"); }
+      else if (step === "pick" && id) { this.winUi = { over: { step: "choose", id } }; this.refreshWindows("#sl-t"); }
+      else if (step === "do" && id && what) {
+        const s = byId(id);
+        if (!s) return;
+        // "Saving…" until the rows it writes are in the log; "Not saved" after 10 s or when the call fails
+        const a = fixAnnounce(s, what);
+        this.winUi = { status: { id, kind: "saving", text: "Saving…", since: Date.now(), want: rowsWritten(what), before: had(id), done: a.status, say: a.announce } };
+        failAfter(id, "win-fix:open");
+        fix(id, what).catch(() => {
+          if (this.winUi.status?.id !== id || this.winUi.status.kind !== "saving") return;
+          clearTimeout(this.winTimer);
+          this.winUi = { status: { id, kind: "failed", text: "Not saved: try again" }, announce: "Not saved: try again" };
+          this.refreshWindows("win-fix:open");
+        });
+        this.refreshWindows("win-fix:open");
+      }
+    }
+  }
+  /** A new state from Home Assistant: a save in flight that the helper now confirms is recorded. */
+  private windowsChanged() {
+    const sv = this.winUi.saving;
+    if (sv) {
+      const s = this.windowStates().find((x) => x.cfg.id === sv.id);
+      if (s && s.state === sv.to) {
+        clearTimeout(this.winTimer);
+        this.winUi = { status: { id: sv.id, kind: "saved", text: "Recorded", since: sv.since, want: 1, before: sv.before }, announce: `Recorded: ${s.cfg.label ?? s.cfg.name} ${sv.to}` };
+      }
+    }
+    this.winUndoRow();
+    this.refreshWindows();
+  }
+  /** The rows a change wrote are in the log: Undo can name them (script.window_fix's `of`); a correction is recorded. */
+  private winUndoRow() {
+    const st = this.winUi.status;
+    if (!st || (st.kind !== "saved" && st.kind !== "saving") || st.ofs || st.since === undefined || !st.want || !st.before) return;
+    const cfg = this.config?.windows?.items.find((w) => w.id === st.id);
+    const ofs = cfg?.log ? undoTargets(parseWinRows(this.hist[cfg.log] ?? []), st.since, st.want, st.before) : undefined;
+    if (!ofs) return;
+    if (st.kind === "saving") {
+      clearTimeout(this.winTimer);
+      this.winUi = { status: { ...st, kind: "saved", text: st.done ?? "Recorded", ofs }, announce: st.say };
+    } else st.ofs = ofs;
+  }
+
+  /** The Home tile's HTML (always there when windows are configured; plain). */
+  private windowsTile(): { html: string; open: boolean } | undefined {
+    if (!this.config?.windows?.items.length) return undefined;
+    const t = tileText(this.windowStates(), Date.now());
+    return { html: renderWindowsTile(t), open: t.open };
+  }
+
   private wireSheet(d: HTMLDialogElement) {
     d.addEventListener("click", (e) => {
       if (e.target === d) d.close();
     });
     d.addEventListener("close", () => {
+      this.sheetKind = undefined;
+      this.winUi = {};
+      clearTimeout(this.winTimer);
       const again = this.openerGo ? this.root.querySelector<HTMLElement>(`[data-go="${CSS.escape(this.openerGo)}"]`) : null;
       const back = this.opener?.isConnected ? this.opener : (again ?? this.root.querySelector<HTMLElement>('[data-go="sheet:limits"]'));
       this.opener = undefined;
@@ -268,6 +429,7 @@ class HomeGlassCard extends HTMLElement {
 
   // ---- layout: history (append-only log in a text helper) ----
   private hist: Record<string, RawState[]> = {};
+  private histSeq = 0;
   private histStart?: number; // ms: the loaded window's start (a state dated there began earlier: no duration)
   private statusState: unknown;
   private histState: unknown[] = [];
@@ -328,31 +490,54 @@ class HomeGlassCard extends HTMLElement {
     const c = this.config!;
     const h = this._hass;
     if (!h?.callWS) return;
-    const ids = this.logsOf().map((l) => l.entity);
+    const ids = this.histIds();
     const startMs = Date.now() - (c.hours ?? 240) * 3600e3;
     const start = new Date(startMs).toISOString();
+    const seq = ++this.histSeq;
     try {
       const r = await h.callWS<Record<string, RawState[]>>({
         type: "history/history_during_period", start_time: start, entity_ids: ids,
         include_start_time_state: true, significant_changes_only: false, minimal_response: false, no_attributes: true,
       });
+      if (seq !== this.histSeq) return; // a newer load is under way: its answer wins
       this.histStart = startMs;
-      this.hist = Object.fromEntries(ids.map((id) => [id, r[id] ?? []]));
+      // rows seen live that the recorder hasn't returned yet (two rows written ms apart: the first can be missing
+      // from both answers) stay
+      const old = this.hist;
+      this.hist = Object.fromEntries(
+        ids.map((id) => {
+          const rows = r[id] ?? [];
+          const lastT = rows.at(-1)?.lc ?? rows.at(-1)?.lu ?? 0;
+          const have = new Set(rows.map((x) => x.s));
+          return [id, [...rows, ...(old[id] ?? []).filter((x) => (x.lc ?? x.lu ?? 0) >= lastT && !have.has(x.s))]];
+        }),
+      );
     } catch {
+      if (seq !== this.histSeq) return;
       this.hist = {};
     }
     this.mergeCurrent();
     this.renderHistory();
+    if (this.sheetKind === "windows") {
+      this.winUndoRow(); // the row the change wrote: Undo can name it now
+      this.refreshWindows(); // and the sheet's last-change lines
+    }
   }
   /** The newest entry may not be in the recorder yet: append the live state if it's missing. */
+  /** Every log the card reads history for: the Activity logs and, on Home, the windows' logs. */
+  private histIds(): string[] {
+    const w = this.config?.layout === "home" ? (this.config.windows?.items ?? []).map((x) => x.log).filter((e): e is string => !!e) : [];
+    return [...new Set([...this.logsOf().map((l) => l.entity), ...w])];
+  }
   private mergeCurrent() {
-    for (const { entity } of this.logsOf()) {
+    for (const entity of this.histIds()) {
       const s = this._hass?.states[entity];
       if (!s) continue;
       const rows = (this.hist[entity] ??= []);
       const t = Date.parse((s as unknown as { last_changed?: string }).last_changed ?? "") / 1000;
-      const last = rows[rows.length - 1];
-      if (!last || (last.s !== s.state && Math.abs((last.lc ?? last.lu ?? 0) - t) > 0.5)) rows.push({ s: s.state, lc: t });
+      // by content (a correction writes two rows ms apart, so a time guard would drop the second), against the last
+      // few rows: a history answer can already hold a row newer than this state object
+      if (!rows.slice(-8).some((x) => x.s === s.state)) rows.push({ s: s.state, lc: t });
     }
   }
   private renderHistory() {
@@ -392,7 +577,7 @@ class HomeGlassCard extends HTMLElement {
     }
     this.last = [];
     this.histState = [];
-    if (this.config.activity?.logs?.length && this.isConnected && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
+    if ((this.config.activity?.logs?.length || this.config.windows?.items.length) && this.isConnected && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
     this.stopForecast();
   }
 
@@ -407,6 +592,7 @@ class HomeGlassCard extends HTMLElement {
       if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {
         this.histState = now;
         this.statusState = st;
+        this.mergeCurrent(); // the new row now, so a reload that misses it keeps it
         void this.loadHistory();
       } else if (st !== this.statusState) {
         this.statusState = st; // the device changed but its log hasn't (yet): redraw the status line only
@@ -415,10 +601,11 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected) this.startForecast();
-    if (this.config.layout === "home" && this.config.activity?.logs?.length) {
-      const logs = this.logsOf().map((l) => hass.states[l.entity]);
+    if (this.config.layout === "home" && this.histIds().length) {
+      const logs = this.histIds().map((e) => hass.states[e]);
       if (logs.length !== this.histState.length || logs.some((x, i) => x !== this.histState[i])) {
         this.histState = logs;
+        this.mergeCurrent(); // the new row now, so a reload that misses it keeps it
         void this.loadHistory(); // re-renders when the history arrives
       }
     }
@@ -429,12 +616,13 @@ class HomeGlassCard extends HTMLElement {
     this.last = now;
     this.classList.toggle("dark", dark);
     this.render(hass);
+    if (this.sheetKind === "windows") this.windowsChanged();
   }
 
   connectedCallback() {
     this.syncTabs();
     // relative times and "waiting…" → "not applied" move with the clock
-    if ((this.config?.layout === "history" || this.config?.activity?.logs?.length) && this.timer == null)
+    if ((this.config?.layout === "history" || this.config?.activity?.logs?.length || this.config?.windows?.items.length) && this.timer == null)
       this.timer = window.setInterval(() => this.renderHistory(), 60_000);
     window.addEventListener("location-changed", this.onLocation);
     window.addEventListener("popstate", this.onLocation);
@@ -479,10 +667,10 @@ class HomeGlassCard extends HTMLElement {
     if (config.layout === "home") {
       // the dialog lives outside the re-rendered part, so a state update never closes an open sheet
       if (!this.root.querySelector("#home")) {
-        this.root.innerHTML = `<style>${homeCss}${historyCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+        this.root.innerHTML = `<style>${homeCss}${historyCss}${windowsCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
         this.wireSheet(this.root.querySelector<HTMLDialogElement>("dialog.sheet")!);
       }
-      this.root.querySelector("#home")!.innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml());
+      this.root.querySelector("#home")!.innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile());
       return;
     }
     const rooms = view(config, hass.states);

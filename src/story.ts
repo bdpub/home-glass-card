@@ -9,7 +9,7 @@
 // new story"); when the purifier goes offline or is switched off; or 12 h after it started.
 import { readingLabel, readingUnit } from "./air-change";
 import {
-  type Entry, type Item, type Meta, type MetaOf, ECHO_MS, askText, byText, causeOf, dayHeading, describe, diffActivity, fulfils, heldText, isEcho, parseActivity,
+  type Entry, type Item, type Meta, type MetaOf, ECHO_MS, winWho, askText, byText, causeOf, dayHeading, describe, diffActivity, fulfils, heldText, isEcho, parseActivity,
   placeOf, reasonText,
 } from "./history";
 import { clock, clockRange, duration, esc } from "./util";
@@ -38,7 +38,7 @@ export interface Air {
   close?: number; // ms: when it was over; undefined while it is still open
 }
 
-export type StepKind = "air" | "plan" | "cmd" | "report" | "auto" | "person" | "device" | "verdict" | "servers" | "version";
+export type StepKind = "air" | "plan" | "cmd" | "report" | "auto" | "person" | "device" | "verdict" | "servers" | "version" | "window";
 export interface Step {
   t: number; // where it sits in the timeline (ms)
   kind: StepKind;
@@ -67,6 +67,7 @@ export interface Story {
   days?: number; // the loaded window in days
   steps: Step[];
   mixed: boolean; // some rows carry ids (cid / st): only steps without them say "linked by time"
+  windowGap?: boolean; // a window was found open or closed during it: the moment it changed wasn't recorded
   versions?: { at: number; v: Record<string, string> };
 }
 
@@ -214,6 +215,10 @@ export function buildStories(entries: Entry[], items: Item[], metaOf: MetaOf, no
         mixed: c.members.some(hasIds), versions: ver,
       };
       s.steps = stepsOf(s, maps, P, echo, person, now);
+      // the room's windows (window buttons, #43): their recorded changes during the story are steps
+      const wins = windowSteps(entries, meta, s, now);
+      s.steps = [...s.steps, ...wins.steps].sort((a, b) => a.t - b.t);
+      s.windowGap = wins.gap;
       return s;
     };
     for (const e of P) {
@@ -345,7 +350,7 @@ function stepsOf(s: Story, { itemOf, repeatOf }: CmdMaps, P: Entry[], echo: (c: 
   // gaps say what they follow ("13 min after the air rose", "0.1 s after Air control's decision")
   for (const [k, st] of steps.entries()) {
     if (!st.gapFrom) continue;
-    const prev = steps.slice(0, k).reverse().find((p) => ["air", "plan", "cmd", "report", "auto", "person", "device"].includes(p.kind));
+    const prev = steps.slice(0, k).reverse().find((p) => ["air", "plan", "cmd", "report", "auto", "person", "device", "window"].includes(p.kind));
     const g = prev ? `${gap(st.t - prev.t)} after ${follows(prev)}` : "";
     st.notes[0] = [st.by, g].filter(Boolean).join(" · ");
     if (!st.notes[0]) st.notes.shift();
@@ -362,12 +367,50 @@ function stepsOf(s: Story, { itemOf, repeatOf }: CmdMaps, P: Entry[], echo: (c: 
 
 const COMPONENT: Record<string, string> = { ha: "Home Assistant", air_control: "Air control", winix: "Winix", card: "This card", swipe: "Swipe navigation", generator: "Generator" };
 
+type Win = Extract<Entry, { kind: "win" }>;
+/** The story's room's windows: each recorded change during the story a step; a found one says its time isn't known. */
+function windowSteps(entries: Entry[], meta: (s?: string) => Meta, s: Story, now: number): { steps: Step[]; gap: boolean } {
+  const rooms = new Set([s.meta.room, s.monitor].filter(Boolean));
+  const end = s.end ?? now;
+  const steps: Step[] = [];
+  let gap = false;
+  const bySource = new Map<string, Win[]>();
+  for (const e of entries) if (e.kind === "win" && meta(e.source).type === "window" && rooms.has(meta(e.source).room)) bySource.set(e.source ?? "", [...(bySource.get(e.source ?? "") ?? []), e]);
+  for (const [src, rows] of bySource) {
+    rows.sort((a, b) => a.at - b.at);
+    const gone = new Set<Win>();
+    for (const u of rows) if (u.how === "undo") { gone.add(u); const r = rows.find((x) => x !== u && u.of !== undefined && Math.abs(x.at - u.of) < 1); if (r) gone.add(r); }
+    const standing = rows.filter((r) => !gone.has(r));
+    const name = meta(src || undefined).device || "Window";
+    let open: Win | undefined;
+    for (const r of standing) {
+      const prevOpen = open;
+      open = r.to === "open" ? r : undefined;
+      if (r.how === "found" && r.nb !== undefined && r.nb <= end && r.at >= s.start) gap = true;
+      if (r.at < s.start || r.at > end) continue;
+      const who = winWho(r);
+      const found = r.how === "found";
+      const step = (title: string, notes: string[]): Step => ({ t: r.at, kind: "window", name: title, what: name, notes, records: [{ e: r, label: title }] });
+      if (found && r.of !== undefined) steps.push(step(`Window already ${r.to}`, [`Before ${clockS(r.of)}, time not known · ${who}`]));
+      else if (found && r.to === "open") steps.push(step("Window found open", [`${r.nb !== undefined ? `Opened after ${clock(r.nb)}, time not known` : "Opening time not known"} · ${who}`]));
+      else if (found) steps.push(step("Window found closed", [`Closing time not known · ${who}`]));
+      else if (r.to === "open") steps.push(step("Window opened", [who]));
+      else {
+        const from = prevOpen ? (prevOpen.how === "found" && prevOpen.of !== undefined ? prevOpen.of : prevOpen.at) : undefined;
+        steps.push(step("Window closed", [[from !== undefined ? `Open ${prevOpen!.how === "found" ? "at least " : ""}${duration(r.at - from)}` : "", who].filter(Boolean).join(" · ")]));
+      }
+    }
+  }
+  return { steps, gap };
+}
+
 /** What a gap follows, in words. */
 function follows(p: Step): string {
   if (p.kind === "air") return p.name === "Air rose" ? "the air rose" : "the air went back down";
   if (p.kind === "plan") return p.quiet ? (p.what.startsWith("Not sent") ? "Air control's decision not to send" : "Air control's shadow plan") : "Air control's decision";
   if (p.kind === "cmd") return "the command before";
   if (p.kind === "person") return "the person's change";
+  if (p.kind === "window") return p.name === "Window opened" ? "the window opened" : p.name === "Window closed" ? "the window closed" : "the window's record";
   if (p.kind === "device") return "the purifier's report";
   return "the purifier's report";
 }
@@ -620,7 +663,8 @@ export function renderStorySheet(s: Story, i: Item, items: Item[], now: number, 
   const top = `<div class="stm"><p class="shsub">${dots(place)}</p><p class="shwas"><span aria-hidden="true">${dots(summary)}</span><span class="vh">${esc(say(summary))}</span></p></div>`;
   const lines =
     (s.cut ? `<p class="stn">Earlier steps are older than ${days} days.</p>` : "") +
-    (!s.mixed ? `<p class="stn">Linked by time, not by record.</p>` : "");
+    (!s.mixed ? `<p class="stn">Linked by time, not by record.</p>` : "") +
+    (s.windowGap ? `<p class="stn">A window may have been open during this: it wasn't recorded.</p>` : "");
   return `<div class="sh story"><div class="shh"><h2 id="sh-t" tabindex="-1">${dots(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${top}${lines}<ol class="st" aria-label="Steps">${html}</ol>${details(s)}</div></div>`;
 }
 

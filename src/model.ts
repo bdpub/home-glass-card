@@ -43,6 +43,8 @@ export interface CardConfig {
   // Activity button, drawn above Weather. show "problems": only while a problem is unresolved (dark cockpit), with
   // `problems_path` as its link (e.g. the log filtered to problems); "always" (default): the newest event.
   activity?: { name?: string; path?: string; problems_path?: string; logs: LogConfig[]; show?: "always" | "problems"; problem_hours?: number };
+  // the window buttons (#43): a plain Windows tile, always on Home, and its sheet (one Closed | Open switch per window)
+  windows?: import("./windows").WindowsConfig;
 }
 
 /** A number about Home Assistant itself (e.g. storage wear): a caution / warning line on Home only at or above. */
@@ -162,6 +164,8 @@ export function validate(config: unknown): CardConfig {
     return c as CardConfig;
   }
   if (!c || !Array.isArray(c.rooms) || c.rooms.length === 0) throw new Error("home-glass-card: add at least one entry under `rooms`");
+  if (c.windows !== undefined && (!Array.isArray(c.windows.items) || c.windows.items.some((w) => !w || typeof w.id !== "string" || typeof w.entity !== "string" || typeof w.name !== "string")))
+    throw new Error("home-glass-card: `windows.items` needs an id, entity and name for each window");
   for (const r of c.rooms) if (!r || typeof r.name !== "string") throw new Error("home-glass-card: every room needs a `name`");
   return c as CardConfig;
 }
@@ -176,6 +180,7 @@ export function watched(config: CardConfig): string[] {
     ...(config.lights?.entities ?? []),
     ...(config.system ?? []).map((w) => w.entity),
     ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e): e is string => !!e),
+    ...(config.windows?.items ?? []).flatMap((w) => [w.entity, w.log].filter((e): e is string => !!e)),
   ];
 }
 

@@ -4,12 +4,13 @@ import { type Item, type MetaOf, collapseRuns, describe, historyCss, isProblem, 
 import { esc } from "./util";
 
 
-export type Show = "all" | "problems" | "lights" | "purifiers" | "changes" | "commands" | "plans";
+export type Show = "all" | "problems" | "lights" | "purifiers" | "windows" | "changes" | "commands" | "plans";
 export const SHOW: [Show, string][] = [
   ["all", "Everything"],
   ["problems", "Problems"],
   ["lights", "Lights"],
   ["purifiers", "Purifiers"],
+  ["windows", "Windows"],
   ["changes", "Changes"],
   ["commands", "Commands"],
   ["plans", "Plans"],
@@ -48,6 +49,7 @@ export function matches(i: Item, f: Filter, metaOf: MetaOf): boolean {
   if (f.show === "problems" && !isProblem(i, r, m)) return false;
   if (f.show === "lights" && m.type !== "light") return false;
   if (f.show === "purifiers" && m.type !== "purifier") return false;
+  if (f.show === "windows" && m.type !== "window") return false;
   // Changes: what was observed to change, a device's state or the air (a reading that rose sharply)
   if (f.show === "changes" && i.kind !== "chg" && i.kind !== "obs") return false;
   if (f.show === "commands" && i.kind !== "cmd") return false;

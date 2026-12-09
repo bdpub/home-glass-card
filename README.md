@@ -191,6 +191,30 @@ purifier. *Quiet:* Winix Auto's own speed changes, lights, back online, "VOC bac
 happened with its time, then place · cause in secondary text (the cause's source detail, e.g. "Hue app, Apple Home or
 Siri", is in the details sheet). VoiceOver hears every row's full sentence, a level first ("Caution: Air, Bedroom. …").
 
+**Windows** (v0.26.0-beta.1, the window buttons). A record of which windows are open, kept by people; nothing moves
+a window. `windows: {items: [{id, entity, log, name, label, room}], fix}` on the Home layout: `entity` is the window's
+helper (`input_boolean`, on = open), `log` its log (an `input_text` with `t:"win"` rows), `name` the short name (tile),
+`label` the full one (sheet, stories), `room` the room it airs; `fix` the script for corrections and undo (default
+`script.window_fix`, called with `{window: <id>, fix: found_open | found_closed | closed_now | already_open |
+already_closed | undo}`, and for undo `of`: the `at` of the row it takes back, exactly as the row has it). A change says "Saving…" until
+the rows it writes are in the log; then "Recorded" and Undo. Undo takes back every row the change wrote, newest
+first, one undo each: "It was open, and I closed it just now" writes two rows, so its Undo sends two. Home always shows a plain **Windows** tile: "All closed" beside Lights; full width above
+Lights when one is open ("Living room open for 12 min", "… for at least 40 min" when it was found open, "All three
+open, the longest for 40 min", "open since Sun 2:07 PM" after a day, "Not known"). Its sheet has one row per window: the
+name, the state, the last change ("Opened 2:07 PM · Apple Home", "Found open 1:39 PM · opened after 11:02 AM, time not
+known") and a **Closed | Open** switch (the current part filled, bold, checked; tapping the other calls
+`input_boolean.turn_on` / `turn_off`, never toggle): "Saving…", then "Recorded" with Undo ("Not saved: try again" after
+10 s). "Something not right? Fix the record ›" slides a card in over the sheet: which window, then what you found
+("It's open", "It was open, and I closed it just now", "It was already closed before the last change"; no time
+estimates), then "Recorded: … · Undo". Rows: `{"t":"win","to":"open"|"closed","how":"now"|"found"|"undo","nb":…,
+"of":…,"by":"user"|"automation"|"script"|"ha"|"apple_home","who":…,"name":…,"at":…}` (outdoor fields `ot`, `ws`, `wb`,
+`opm` may follow); an undo and the row it takes back drop out. The left-open push's `{"t":"nudge","why":…,"min":…}` is
+a quiet "Reminder sent: Living room window open 30 min" row, never a window change; `t:"start"` rows are no rows. In the
+Activity log (a log with `type: window`, `device` e.g. "Living room window") they are quiet rows ("Living room window
+opened / Living Room · Apple Home", "closed · open 17 min", "found open", "Recorded by mistake") with a Show: Windows
+filter; a purifier's story gets the steps of the windows in its room, and a found one adds "A window may have been open
+during this: it wasn't recorded."
+
 **The story behind a row** (v0.25.0-beta.4). Tapping a purifier's row (or an air row) opens the whole episode it
 belongs to, oldest first, the tapped step marked "This row". A story belongs to one purifier: it starts at its first
 row away from Auto (a decision, a command, a person's change), or earlier at the start of an air rise on the purifier's

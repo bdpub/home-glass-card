@@ -49,7 +49,11 @@ export type Entry =
   | { kind: "obs"; time: number; what: string; dir: string; from: number; to: number; since?: number; end?: number; also: string[]; source?: string; raw?: string }
   | { kind: "trc"; time: number; cid: string; d: Record<string, unknown>; source?: string; raw?: string }
   | { kind: "start"; time: number; by: string; v: Record<string, string>; source?: string; raw?: string }
-  | { kind: "conf"; time: number; to: string; d: Record<string, unknown>; source?: string; raw?: string };
+  | { kind: "conf"; time: number; to: string; d: Record<string, unknown>; source?: string; raw?: string }
+  // a window's recorded change (window buttons, #43): event (how now), correction (found; with `of`, re-timed), undo
+  | { kind: "win"; time: number; to: "open" | "closed"; how: string; by: string; who: string; name: string; nb?: number; of?: number; at: number; source?: string; raw?: string }
+  // the left-open push was sent (once per opening): `why` smoky | cold | cool | dry, `min` the minutes it had been open
+  | { kind: "nudge"; time: number; why: string; min?: number; since?: number; source?: string; raw?: string };
 
 // not-confirmed: no report from the purifier within 6 min, from records that can't tell an echo from a report
 export type Status = "applied" | "waiting" | "not-applied" | "not-confirmed";
@@ -58,6 +62,7 @@ type Cmd = Extract<Entry, { kind: "cmd" }>;
 type Chg = Extract<Entry, { kind: "chg" }>;
 type Plan = Extract<Entry, { kind: "plan" }>;
 type Conf = Extract<Entry, { kind: "conf" }>;
+type Win = Extract<Entry, { kind: "win" }>;
 
 /**
  * One event: a command with everything that belongs to it (the decision behind it, repeats sent while it settled,
@@ -69,7 +74,11 @@ export type Item =
   | { kind: "plan"; entry: Extract<Entry, { kind: "plan" }> }
   | { kind: "obs"; entry: Extract<Entry, { kind: "obs" }> }
   // presentation only: a run of Winix Auto changes on one purifier shown as one row (entry: its newest change)
-  | { kind: "run"; entry: Chg; members: Chg[] };
+  | { kind: "run"; entry: Chg; members: Chg[] }
+  // a window's change; `undone`: the row an undo took back (one "Recorded by mistake" row); `opened`: the open row a
+  // close ends (for "open 17 min")
+  | { kind: "win"; entry: Win; undone?: Win; opened?: Win }
+  | { kind: "nudge"; entry: Extract<Entry, { kind: "nudge" }>; found?: boolean };
 
 /**
  * How long the state a change left had lasted (presentation, derived from the log's own times; nothing is stored).
@@ -160,6 +169,11 @@ export function parseEntries(rows: RawState[], source?: string, opts: ParseOptio
     }
     else if (v.t === "trc" && str("cid")) out.push({ kind: "trc", time, cid: str("cid"), d: v, source, raw });
     else if (v.t === "conf" && level("to")) out.push({ kind: "conf", time, to: level("to"), d: v, source, raw });
+    else if (v.t === "nudge") out.push({ kind: "nudge", time, why: str("why"), min: typeof v.min === "number" ? v.min : undefined, since: typeof v.since === "number" ? v.since * 1000 : undefined, source, raw });
+    else if (v.t === "win" && (v.to === "open" || v.to === "closed")) {
+      const ms = (k: string) => (typeof v[k] === "number" ? (v[k] as number) * 1000 : undefined);
+      out.push({ kind: "win", time, to: v.to, how: str("how") || "now", by: str("by"), who: str("who"), name: str("name"), nb: ms("nb"), of: ms("of"), at: ms("at") ?? time, source, raw });
+    }
     else if (v.t === "start" && v.v && typeof v.v === "object") {
       const ver = Object.fromEntries(Object.entries(v.v as Record<string, unknown>).filter((x): x is [string, string] => typeof x[1] === "string"));
       out.push({ kind: "start", time, by: str("by"), v: ver, source, raw });
@@ -264,8 +278,46 @@ export function pairEntries(entries: Entry[], now: number, windowMs = 360_000): 
   for (const e of entries) if (e.kind === "chg" && !used.has(e)) items.push({ kind: "chg", entry: e });
   for (const e of entries) if (e.kind === "plan" && !used.has(e)) items.push({ kind: "plan", entry: e });
   for (const e of entries) if (e.kind === "obs") items.push({ kind: "obs", entry: e });
+  items.push(...winItems(entries));
+  // a reminder: was the opening it counts from found (then "at least")? the win row at its `since`
+  for (const e of entries)
+    if (e.kind === "nudge") {
+      const o = e.since === undefined ? undefined : entries.find((w) => w.kind === "win" && w.source === e.source && w.to === "open" && (Math.abs(w.at - e.since!) < 1 || (w.of !== undefined && Math.abs(w.of - e.since!) < 1)));
+      items.push({ kind: "nudge", entry: e, found: o?.kind === "win" && o.how === "found" });
+    }
   return items.sort((a, b) => itemTime(b) - itemTime(a));
 }
+/**
+ * A window log's rows as list items: an undo and the row it took back are one "Recorded by mistake" item; a close
+ * carries the open it ends (the rows that stand, per log, oldest first).
+ */
+function winItems(entries: Entry[]): Item[] {
+  const out: Item[] = [];
+  const bySource = new Map<string, Win[]>();
+  for (const e of entries) if (e.kind === "win") bySource.set(e.source ?? "", [...(bySource.get(e.source ?? "") ?? []), e]);
+  for (const rows of bySource.values()) {
+    rows.sort((a, b) => a.at - b.at);
+    const undone = new Map<Win, Win>(); // row → its undo
+    for (const u of rows) {
+      if (u.how !== "undo" || u.of === undefined) continue;
+      const r = rows.find((x) => x !== u && x.how !== "undo" && Math.abs(x.at - u.of!) < 1);
+      if (r) undone.set(r, u);
+    }
+    let open: Win | undefined;
+    for (const r of rows) {
+      if (r.how === "undo") {
+        const r0 = [...undone].find(([, u]) => u === r)?.[0];
+        out.push({ kind: "win", entry: r, ...(r0 ? { undone: r0 } : {}) });
+        continue;
+      }
+      if (undone.has(r)) continue;
+      out.push({ kind: "win", entry: r, ...(r.to === "closed" && open ? { opened: open } : {}) });
+      open = r.to === "open" ? r : undefined;
+    }
+  }
+  return out;
+}
+
 /** Where an item sits in the list: a command at its result (or its confirmation), everything else at its own time. */
 export const itemTime = (i: Item) => (i.kind === "cmd" ? (i.conf?.time ?? i.result?.time ?? i.entry.time) : i.entry.time);
 
@@ -535,6 +587,17 @@ const obsDetail = (o: Obs) =>
   o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
 
 export function describe(i: Item): Row {
+  if (i.kind === "nudge") {
+    const why: Record<string, string> = { smoky: "Smoky outside", cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
+    const e = i.entry;
+    // what's known: open since the opening (the row's `since`), "at least" when it was found; else the rule's minutes "or more"
+    const open = e.since !== undefined ? ` ${i.found ? "at least " : ""}${duration(e.time - e.since)}` : e.min ? ` ${duration(e.min * 60_000)} or more` : "";
+    return { tone: "normal", flag: "", what: `Reminder sent: Window open${open}`, cause: { kind: "other", label: "", text: why[e.why] ?? "" }, by: "", note: "", time: e.time, source: e.source };
+  }
+  if (i.kind === "win") {
+    const w = winWords(i);
+    return { tone: "normal", flag: "", what: w.what, cause: { kind: w.person ? "person" : "other", label: "", text: w.sub }, by: "", note: "", time: i.entry.time, source: i.entry.source };
+  }
   if (i.kind === "run") {
     const r = runText(i);
     return { tone: "normal", flag: "", what: r.what, cause: { ...causeOf(i.entry), text: `${causeOf(i.entry).text} · ${r.count}` }, by: "", note: "", time: i.entry.time, source: i.entry.source };
@@ -577,6 +640,36 @@ export function describe(i: Item): Row {
   // no word from the purifier (only Home Assistant's own echo): quiet, not red; the records can't say it failed
   if (i.status === "not-confirmed") return { tone: "unconfirmed", flag: "Not confirmed", what, cause, by, note: "", time: c.time, source: c.source };
   return { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
+}
+
+/** A window row's words: "Window opened", "Window closed · open 17 min", "Window found open", "Recorded by mistake: Window". */
+export function winWords(i: Extract<Item, { kind: "win" }>): { what: string; sub: string; person: boolean } {
+  const e = i.entry;
+  const who = winWho(i.undone ?? e);
+  const person = e.by === "user";
+  if (i.undone) return { what: "Recorded by mistake: Window", sub: `Recorded and undone · ${who}`, person };
+  if (e.how === "undo") return { what: "Window: a record undone", sub: who, person };
+  if (e.how === "found" && e.of !== undefined) return { what: `Window already ${e.to} before ${clock(e.of)}`, sub: who, person };
+  if (e.how === "found")
+    return e.to === "open"
+      ? { what: "Window found open", sub: [e.nb !== undefined ? `Opened after ${clock(e.nb)}, time not known` : "Opening time not known", who].join(" · "), person }
+      : { what: "Window found closed", sub: ["Closing time not known", who].join(" · "), person };
+  if (e.to === "open") return { what: "Window opened", sub: who, person };
+  const o = i.opened;
+  const atLeast = !!o && o.how === "found";
+  const from = o ? (o.how === "found" && o.of !== undefined ? o.of : o.at) : undefined;
+  // closed just after it was found open: that span says nothing
+  if (from !== undefined && atLeast && e.at - from < 60_000) return { what: "Window closed · had been open, time not known", sub: who, person };
+  return { what: from !== undefined ? `Window closed · open ${atLeast ? "at least " : ""}${duration(e.at - from)}` : "Window closed", sub: who, person };
+}
+/** Who recorded a window change: "You in Home Assistant", "Apple Home", "Automation: …", "Home Assistant". */
+export function winWho(e: { by: string; who: string; name: string }): string {
+  if (e.by === "apple_home") return "Apple Home";
+  if (e.by === "user") return e.who ? (ME && e.who === ME ? "You in Home Assistant" : `${e.who} in Home Assistant`) : "Home Assistant";
+  if (e.by === "automation") return e.name ? `Automation: ${e.name}` : "An automation";
+  if (e.by === "script") return e.name ? `Script: ${e.name}` : "A script";
+  if (e.by === "contact") return "Contact sensor";
+  return "Home Assistant";
 }
 
 /** A problem: a command that wasn't applied, or the device dropping off the network. */
@@ -821,7 +914,7 @@ export const itemKey = (i: Item) => `${i.entry.source ?? ""}|${i.entry.time}|${i
  */
 export type Tier = "prominent" | "standard" | "quiet";
 export function tierOf(i: Item, m: Meta, r: Row = describe(i)): Tier {
-  if (i.kind === "plan" || i.kind === "run" || r.tone === "unconfirmed") return "quiet";
+  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || r.tone === "unconfirmed") return "quiet"; // windows: owner decision 4
   if (r.level || r.tone === "alert" || r.tone === "waiting") return "prominent";
   if (i.kind === "obs") return i.entry.dir === "down" ? "quiet" : "standard";
   if (i.kind === "cmd") return "standard";
@@ -931,6 +1024,7 @@ const segs = (place: string, detail: string) => {
 };
 
 export function renderRow(i: Item, m: Meta, withRoom = true): string {
+  if (i.kind === "win" || i.kind === "nudge") return renderWinRow(i, m, withRoom);
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
@@ -970,6 +1064,17 @@ export function renderRow(i: Item, m: Meta, withRoom = true): string {
   const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
   const cls = ["ev", r.tone, tier === "prominent" ? "prom" : "", r.level ?? "", i.kind === "obs" ? "air" : ""].filter(Boolean).join(" ");
   return `<li class="${cls}">${row}</li>`;
+}
+
+/** A window row (quiet, owner decision 4): "Living room window opened" / "Living Room · Apple Home". */
+function renderWinRow(i: Extract<Item, { kind: "win" | "nudge" }>, m: Meta, withRoom: boolean): string {
+  const r = describe(i);
+  const what = r.what.replace(/\bWindow\b/, m.device || "Window");
+  const sub = segs(withRoom ? m.room : "", r.cause.text);
+  const spoken = [`Window, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", ");
+  return `<li class="ev quiet win"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(
+    what,
+  )}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
 }
 
 /** "Today · December 2", "Yesterday · December 1", "Monday · November 30". */
@@ -1063,6 +1168,11 @@ function wasNotes(c: Chg | undefined, now: number, named?: Was): string[] {
 /** Every record behind one event, in time order: what was decided, sent, observed, and what confirmed it. */
 export function eventRecords(i: Item, windowMs = 360_000, now = Date.now()): Record_[] {
   const ask = (e: Cmd | Plan) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  if (i.kind === "nudge") return [{ t: i.entry.time, kind: "Reminder sent", text: describe(i).what.replace(/^Reminder sent: /, ""), note: describe(i).cause.text || undefined }];
+  if (i.kind === "win") {
+    const w = (e: Win) => ({ t: e.at, kind: e.how === "undo" ? "Undone" : e.how === "found" ? "Found" : "Recorded", text: e.how === "undo" ? "The record before it was taken back" : e.to === "open" ? "Open" : "Closed", note: winWho(e) });
+    return [...(i.undone ? [w(i.undone)] : []), ...(i.opened ? [w(i.opened)] : []), w(i.entry)].sort((a, b) => a.t - b.t);
+  }
   if (i.kind === "run") {
     // every change in the run; a flip out and back isn't counted, and says so
     const steps = new Set(runSteps(i.members));

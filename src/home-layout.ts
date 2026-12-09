@@ -239,9 +239,13 @@ const tile = (go: string, ic: string, name: string, state: string, label: string
   `<button class="tile ${cls}" data-go="${go}" aria-label="${esc(label)}">${icon(ic)}<span class="tx"><span class="tn">${esc(name)}</span><span class="ts">${state}</span></span></button>`;
 
 /** activity: the Activity button's HTML (from history.ts), placed full width just above Weather. */
-export function renderHome(v: HomeView, config: CardConfig, activity = ""): string {
+/**
+ * windows: the Windows tile (window buttons, #43; plain, owner decision 9): beside Lights when all are closed, full
+ * width above Lights when one is open (what's open first).
+ */
+export function renderHome(v: HomeView, config: CardConfig, activity = "", windows?: { html: string; open: boolean }): string {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
-  let tiles = "";
+  let tiles = windows?.open ? windows.html : "";
   if (v.lights) {
     const n = v.lights.on.length;
     tiles += tile(
@@ -253,6 +257,7 @@ export function renderHome(v: HomeView, config: CardConfig, activity = ""): stri
       n ? "on" : "",
     );
   }
+  if (windows && !windows.open) tiles += windows.html;
   for (const a of actionsOf(config))
     tiles += tile("run:" + a.script, a.icon ?? "mdi:play-circle-outline", a.name, esc(a.description ?? ""), `${a.name}${a.description ? ": " + a.description : ""}`);
   if (activity) tiles += `<div class="full">${activity}</div>`;

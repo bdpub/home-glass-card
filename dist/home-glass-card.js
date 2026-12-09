@@ -143,6 +143,8 @@ function validate(config) {
   }
   if (!c || !Array.isArray(c.rooms) || c.rooms.length === 0)
     throw new Error("home-glass-card: add at least one entry under `rooms`");
+  if (c.windows !== undefined && (!Array.isArray(c.windows.items) || c.windows.items.some((w) => !w || typeof w.id !== "string" || typeof w.entity !== "string" || typeof w.name !== "string")))
+    throw new Error("home-glass-card: `windows.items` needs an id, entity and name for each window");
   for (const r of c.rooms)
     if (!r || typeof r.name !== "string")
       throw new Error("home-glass-card: every room needs a `name`");
@@ -154,7 +156,8 @@ function watched(config) {
     ...rooms,
     ...config.lights?.entities ?? [],
     ...(config.system ?? []).map((w) => w.entity),
-    ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e) => !!e)
+    ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e) => !!e),
+    ...(config.windows?.items ?? []).flatMap((w) => [w.entity, w.log].filter((e) => !!e))
   ];
 }
 function actionsOf(config) {
@@ -578,13 +581,15 @@ function roomsBlock(v) {
   }).join("")}</div>`;
 }
 var tile = (go, ic, name, state, label, cls = "") => `<button class="tile ${cls}" data-go="${go}" aria-label="${esc(label)}">${icon(ic)}<span class="tx"><span class="tn">${esc(name)}</span><span class="ts">${state}</span></span></button>`;
-function renderHome(v, config, activity = "") {
+function renderHome(v, config, activity = "", windows) {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
-  let tiles = "";
+  let tiles = windows?.open ? windows.html : "";
   if (v.lights) {
     const n = v.lights.on.length;
     tiles += tile(v.lights.path ? "path:" + v.lights.path : "", n ? "mdi:lightbulb-group" : "mdi:lightbulb-group-off-outline", "Lights", n ? `${n} on` : "All off", n ? `Lights: ${n} on, ${v.lights.on.join(", ")}` : "Lights: all off", n ? "on" : "");
   }
+  if (windows && !windows.open)
+    tiles += windows.html;
   for (const a of actionsOf(config))
     tiles += tile("run:" + a.script, a.icon ?? "mdi:play-circle-outline", a.name, esc(a.description ?? ""), `${a.name}${a.description ? ": " + a.description : ""}`);
   if (activity)
@@ -750,7 +755,12 @@ function parseEntries(rows, source, opts = {}) {
       out.push({ kind: "trc", time, cid: str("cid"), d: v, source, raw });
     else if (v.t === "conf" && level("to"))
       out.push({ kind: "conf", time, to: level("to"), d: v, source, raw });
-    else if (v.t === "start" && v.v && typeof v.v === "object") {
+    else if (v.t === "nudge")
+      out.push({ kind: "nudge", time, why: str("why"), min: typeof v.min === "number" ? v.min : undefined, since: typeof v.since === "number" ? v.since * 1000 : undefined, source, raw });
+    else if (v.t === "win" && (v.to === "open" || v.to === "closed")) {
+      const ms = (k) => typeof v[k] === "number" ? v[k] * 1000 : undefined;
+      out.push({ kind: "win", time, to: v.to, how: str("how") || "now", by: str("by"), who: str("who"), name: str("name"), nb: ms("nb"), of: ms("of"), at: ms("at") ?? time, source, raw });
+    } else if (v.t === "start" && v.v && typeof v.v === "object") {
       const ver = Object.fromEntries(Object.entries(v.v).filter((x) => typeof x[1] === "string"));
       out.push({ kind: "start", time, by: str("by"), v: ver, source, raw });
     }
@@ -844,7 +854,44 @@ function pairEntries(entries, now, windowMs = 360000) {
   for (const e of entries)
     if (e.kind === "obs")
       items.push({ kind: "obs", entry: e });
+  items.push(...winItems(entries));
+  for (const e of entries)
+    if (e.kind === "nudge") {
+      const o = e.since === undefined ? undefined : entries.find((w) => w.kind === "win" && w.source === e.source && w.to === "open" && (Math.abs(w.at - e.since) < 1 || w.of !== undefined && Math.abs(w.of - e.since) < 1));
+      items.push({ kind: "nudge", entry: e, found: o?.kind === "win" && o.how === "found" });
+    }
   return items.sort((a, b) => itemTime(b) - itemTime(a));
+}
+function winItems(entries) {
+  const out = [];
+  const bySource = new Map;
+  for (const e of entries)
+    if (e.kind === "win")
+      bySource.set(e.source ?? "", [...bySource.get(e.source ?? "") ?? [], e]);
+  for (const rows of bySource.values()) {
+    rows.sort((a, b) => a.at - b.at);
+    const undone = new Map;
+    for (const u of rows) {
+      if (u.how !== "undo" || u.of === undefined)
+        continue;
+      const r = rows.find((x) => x !== u && x.how !== "undo" && Math.abs(x.at - u.of) < 1);
+      if (r)
+        undone.set(r, u);
+    }
+    let open;
+    for (const r of rows) {
+      if (r.how === "undo") {
+        const r0 = [...undone].find(([, u]) => u === r)?.[0];
+        out.push({ kind: "win", entry: r, ...r0 ? { undone: r0 } : {} });
+        continue;
+      }
+      if (undone.has(r))
+        continue;
+      out.push({ kind: "win", entry: r, ...r.to === "closed" && open ? { opened: open } : {} });
+      open = r.to === "open" ? r : undefined;
+    }
+  }
+  return out;
 }
 var itemTime = (i) => i.kind === "cmd" ? i.conf?.time ?? i.result?.time ?? i.entry.time : i.entry.time;
 var ME = "";
@@ -1064,6 +1111,16 @@ function cmdWas(e, c) {
 var obsWhat = (o) => o.dir === "down" ? backDown(readingLabel(o.what)) : rose(readingLabel(o.what));
 var obsDetail = (o) => o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
 function describe(i) {
+  if (i.kind === "nudge") {
+    const why = { smoky: "Smoky outside", cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
+    const e = i.entry;
+    const open = e.since !== undefined ? ` ${i.found ? "at least " : ""}${duration(e.time - e.since)}` : e.min ? ` ${duration(e.min * 60000)} or more` : "";
+    return { tone: "normal", flag: "", what: `Reminder sent: Window open${open}`, cause: { kind: "other", label: "", text: why[e.why] ?? "" }, by: "", note: "", time: e.time, source: e.source };
+  }
+  if (i.kind === "win") {
+    const w = winWords(i);
+    return { tone: "normal", flag: "", what: w.what, cause: { kind: w.person ? "person" : "other", label: "", text: w.sub }, by: "", note: "", time: i.entry.time, source: i.entry.source };
+  }
   if (i.kind === "run") {
     const r = runText(i);
     return { tone: "normal", flag: "", what: r.what, cause: { ...causeOf(i.entry), text: `${causeOf(i.entry).text} · ${r.count}` }, by: "", note: "", time: i.entry.time, source: i.entry.source };
@@ -1102,6 +1159,40 @@ function describe(i) {
   if (i.status === "not-confirmed")
     return { tone: "unconfirmed", flag: "Not confirmed", what, cause, by, note: "", time: c.time, source: c.source };
   return { tone: "alert", flag: "Not applied", what, cause, by, note: "", time: c.time, source: c.source };
+}
+function winWords(i) {
+  const e = i.entry;
+  const who = winWho(i.undone ?? e);
+  const person = e.by === "user";
+  if (i.undone)
+    return { what: "Recorded by mistake: Window", sub: `Recorded and undone · ${who}`, person };
+  if (e.how === "undo")
+    return { what: "Window: a record undone", sub: who, person };
+  if (e.how === "found" && e.of !== undefined)
+    return { what: `Window already ${e.to} before ${clock(e.of)}`, sub: who, person };
+  if (e.how === "found")
+    return e.to === "open" ? { what: "Window found open", sub: [e.nb !== undefined ? `Opened after ${clock(e.nb)}, time not known` : "Opening time not known", who].join(" · "), person } : { what: "Window found closed", sub: ["Closing time not known", who].join(" · "), person };
+  if (e.to === "open")
+    return { what: "Window opened", sub: who, person };
+  const o = i.opened;
+  const atLeast = !!o && o.how === "found";
+  const from = o ? o.how === "found" && o.of !== undefined ? o.of : o.at : undefined;
+  if (from !== undefined && atLeast && e.at - from < 60000)
+    return { what: "Window closed · had been open, time not known", sub: who, person };
+  return { what: from !== undefined ? `Window closed · open ${atLeast ? "at least " : ""}${duration(e.at - from)}` : "Window closed", sub: who, person };
+}
+function winWho(e) {
+  if (e.by === "apple_home")
+    return "Apple Home";
+  if (e.by === "user")
+    return e.who ? ME && e.who === ME ? "You in Home Assistant" : `${e.who} in Home Assistant` : "Home Assistant";
+  if (e.by === "automation")
+    return e.name ? `Automation: ${e.name}` : "An automation";
+  if (e.by === "script")
+    return e.name ? `Script: ${e.name}` : "A script";
+  if (e.by === "contact")
+    return "Contact sensor";
+  return "Home Assistant";
 }
 var isProblem = (i, r = describe(i), m = NO_META) => r.tone === "alert" || isTakeover(i) || i.kind === "chg" && i.entry.to === "Offline" && tierOf(i, m, r) === "prominent";
 var isTakeover = (i) => i.kind === "cmd" && i.entry.by === "watchdog" && i.status === "applied";
@@ -1272,7 +1363,7 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
 }
 var itemKey = (i) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
 function tierOf(i, m, r = describe(i)) {
-  if (i.kind === "plan" || i.kind === "run" || r.tone === "unconfirmed")
+  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || r.tone === "unconfirmed")
     return "quiet";
   if (r.level || r.tone === "alert" || r.tone === "waiting")
     return "prominent";
@@ -1379,6 +1470,8 @@ var segs = (place, detail) => {
   }).join(" ");
 };
 function renderRow(i, m, withRoom = true) {
+  if (i.kind === "win" || i.kind === "nudge")
+    return renderWinRow(i, m, withRoom);
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
@@ -1399,6 +1492,13 @@ function renderRow(i, m, withRoom = true) {
   const row = `<button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}">${inner}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`;
   const cls = ["ev", r.tone, tier === "prominent" ? "prom" : "", r.level ?? "", i.kind === "obs" ? "air" : ""].filter(Boolean).join(" ");
   return `<li class="${cls}">${row}</li>`;
+}
+function renderWinRow(i, m, withRoom) {
+  const r = describe(i);
+  const what = r.what.replace(/\bWindow\b/, m.device || "Window");
+  const sub = segs(withRoom ? m.room : "", r.cause.text);
+  const spoken = [`Window, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", ");
+  return `<li class="ev quiet win"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(what)}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
 }
 function dayHeading(ms, now) {
   const date = new Date(ms).toLocaleDateString([], { month: "long", day: "numeric" });
@@ -1464,6 +1564,12 @@ function wasNotes(c, now, named) {
 }
 function eventRecords(i, windowMs = 360000, now = Date.now()) {
   const ask = (e) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  if (i.kind === "nudge")
+    return [{ t: i.entry.time, kind: "Reminder sent", text: describe(i).what.replace(/^Reminder sent: /, ""), note: describe(i).cause.text || undefined }];
+  if (i.kind === "win") {
+    const w = (e) => ({ t: e.at, kind: e.how === "undo" ? "Undone" : e.how === "found" ? "Found" : "Recorded", text: e.how === "undo" ? "The record before it was taken back" : e.to === "open" ? "Open" : "Closed", note: winWho(e) });
+    return [...i.undone ? [w(i.undone)] : [], ...i.opened ? [w(i.opened)] : [], w(i.entry)].sort((a, b) => a.t - b.t);
+  }
   if (i.kind === "run") {
     const steps = new Set(runSteps(i.members));
     return i.members.map((c, k) => {
@@ -1683,6 +1789,9 @@ function buildStories(entries, items, metaOf, now, windowStart, opts = {}) {
         versions: ver
       };
       s.steps = stepsOf(s, maps, P, echo, person, now);
+      const wins = windowSteps(entries, meta, s, now);
+      s.steps = [...s.steps, ...wins.steps].sort((a, b) => a.t - b.t);
+      s.windowGap = wins.gap;
       return s;
     };
     for (const e of P) {
@@ -1828,7 +1937,7 @@ function stepsOf(s, { itemOf, repeatOf }, P, echo, person, now) {
   for (const [k, st] of steps.entries()) {
     if (!st.gapFrom)
       continue;
-    const prev = steps.slice(0, k).reverse().find((p) => ["air", "plan", "cmd", "report", "auto", "person", "device"].includes(p.kind));
+    const prev = steps.slice(0, k).reverse().find((p) => ["air", "plan", "cmd", "report", "auto", "person", "device", "window"].includes(p.kind));
     const g = prev ? `${gap(st.t - prev.t)} after ${follows(prev)}` : "";
     st.notes[0] = [st.by, g].filter(Boolean).join(" · ");
     if (!st.notes[0])
@@ -1846,6 +1955,54 @@ function stepsOf(s, { itemOf, repeatOf }, P, echo, person, now) {
   return steps;
 }
 var COMPONENT = { ha: "Home Assistant", air_control: "Air control", winix: "Winix", card: "This card", swipe: "Swipe navigation", generator: "Generator" };
+function windowSteps(entries, meta, s, now) {
+  const rooms = new Set([s.meta.room, s.monitor].filter(Boolean));
+  const end = s.end ?? now;
+  const steps = [];
+  let gap = false;
+  const bySource = new Map;
+  for (const e of entries)
+    if (e.kind === "win" && meta(e.source).type === "window" && rooms.has(meta(e.source).room))
+      bySource.set(e.source ?? "", [...bySource.get(e.source ?? "") ?? [], e]);
+  for (const [src, rows] of bySource) {
+    rows.sort((a, b) => a.at - b.at);
+    const gone = new Set;
+    for (const u of rows)
+      if (u.how === "undo") {
+        gone.add(u);
+        const r = rows.find((x) => x !== u && u.of !== undefined && Math.abs(x.at - u.of) < 1);
+        if (r)
+          gone.add(r);
+      }
+    const standing = rows.filter((r) => !gone.has(r));
+    const name = meta(src || undefined).device || "Window";
+    let open;
+    for (const r of standing) {
+      const prevOpen = open;
+      open = r.to === "open" ? r : undefined;
+      if (r.how === "found" && r.nb !== undefined && r.nb <= end && r.at >= s.start)
+        gap = true;
+      if (r.at < s.start || r.at > end)
+        continue;
+      const who = winWho(r);
+      const found = r.how === "found";
+      const step = (title, notes) => ({ t: r.at, kind: "window", name: title, what: name, notes, records: [{ e: r, label: title }] });
+      if (found && r.of !== undefined)
+        steps.push(step(`Window already ${r.to}`, [`Before ${clockS2(r.of)}, time not known · ${who}`]));
+      else if (found && r.to === "open")
+        steps.push(step("Window found open", [`${r.nb !== undefined ? `Opened after ${clock(r.nb)}, time not known` : "Opening time not known"} · ${who}`]));
+      else if (found)
+        steps.push(step("Window found closed", [`Closing time not known · ${who}`]));
+      else if (r.to === "open")
+        steps.push(step("Window opened", [who]));
+      else {
+        const from = prevOpen ? prevOpen.how === "found" && prevOpen.of !== undefined ? prevOpen.of : prevOpen.at : undefined;
+        steps.push(step("Window closed", [[from !== undefined ? `Open ${prevOpen.how === "found" ? "at least " : ""}${duration(r.at - from)}` : "", who].filter(Boolean).join(" · ")]));
+      }
+    }
+  }
+  return { steps, gap };
+}
 function follows(p) {
   if (p.kind === "air")
     return p.name === "Air rose" ? "the air rose" : "the air went back down";
@@ -1855,6 +2012,8 @@ function follows(p) {
     return "the command before";
   if (p.kind === "person")
     return "the person's change";
+  if (p.kind === "window")
+    return p.name === "Window opened" ? "the window opened" : p.name === "Window closed" ? "the window closed" : "the window's record";
   if (p.kind === "device")
     return "the purifier's report";
   return "the purifier's report";
@@ -2104,7 +2263,7 @@ function renderStorySheet(s, i, items, now, days = 10) {
     html += li(steps[k], k);
   }
   const top = `<div class="stm"><p class="shsub">${dots(place)}</p><p class="shwas"><span aria-hidden="true">${dots(summary)}</span><span class="vh">${esc(say(summary))}</span></p></div>`;
-  const lines = (s.cut ? `<p class="stn">Earlier steps are older than ${days} days.</p>` : "") + (!s.mixed ? `<p class="stn">Linked by time, not by record.</p>` : "");
+  const lines = (s.cut ? `<p class="stn">Earlier steps are older than ${days} days.</p>` : "") + (!s.mixed ? `<p class="stn">Linked by time, not by record.</p>` : "") + (s.windowGap ? `<p class="stn">A window may have been open during this: it wasn't recorded.</p>` : "");
   return `<div class="sh story"><div class="shh"><h2 id="sh-t" tabindex="-1">${dots(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${top}${lines}<ol class="st" aria-label="Steps">${html}</ol>${details(s)}</div></div>`;
 }
 function details(s) {
@@ -2131,6 +2290,7 @@ var SHOW = [
   ["problems", "Problems"],
   ["lights", "Lights"],
   ["purifiers", "Purifiers"],
+  ["windows", "Windows"],
   ["changes", "Changes"],
   ["commands", "Commands"],
   ["plans", "Plans"]
@@ -2165,6 +2325,8 @@ function matches(i, f, metaOf) {
   if (f.show === "lights" && m.type !== "light")
     return false;
   if (f.show === "purifiers" && m.type !== "purifier")
+    return false;
+  if (f.show === "windows" && m.type !== "window")
     return false;
   if (f.show === "changes" && i.kind !== "chg" && i.kind !== "obs")
     return false;
@@ -2224,6 +2386,239 @@ function renderResults(all, now, f, rooms, metaOf, days = 10) {
   }
   return res + renderRows(items, now, metaOf, "Activity", !f.room);
 }
+
+// src/windows.ts
+var sec = (x) => typeof x === "number" ? x * 1000 : undefined;
+function parseWinRows(rows) {
+  const out = [];
+  let before;
+  for (const r of rows) {
+    if (r.s === before)
+      continue;
+    before = r.s;
+    let v;
+    try {
+      v = JSON.parse(r.s);
+    } catch {
+      continue;
+    }
+    if (v.t !== "win" || v.to !== "open" && v.to !== "closed")
+      continue;
+    const str = (k) => typeof v[k] === "string" ? v[k] : "";
+    out.push({ to: v.to, how: str("how") || "now", by: str("by"), who: str("who"), name: str("name"), nb: sec(v.nb), of: sec(v.of), at: sec(v.at) ?? (r.lc ?? r.lu ?? 0) * 1000, atS: typeof v.at === "number" ? v.at : undefined, raw: r.s });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+var same = (a, b) => a !== undefined && Math.abs(a - b) < 1;
+function standing(rows) {
+  const undone = new Set;
+  for (const u of rows) {
+    if (u.how !== "undo")
+      continue;
+    const r = rows.find((x) => x !== u && x.how !== "undo" && same(u.of, x.at));
+    if (r)
+      undone.add(r);
+  }
+  return rows.filter((r) => r.how !== "undo" && !undone.has(r));
+}
+var rowsWritten = (fix) => fix === "closed_now" ? 2 : 1;
+var CLOCK_MARGIN = 30000;
+var rowsBefore = (rows) => rows.map((r) => r.raw);
+function undoTargets(rows, since, want, before) {
+  const had = new Set(before);
+  const mine = standing(rows).filter((r) => !had.has(r.raw) && r.at >= since - CLOCK_MARGIN).reverse().slice(0, want);
+  if (mine.length < want || mine.some((r) => r.atS === undefined))
+    return;
+  return mine.map((r) => r.atS);
+}
+function whoText(r, me = "") {
+  if (r.by === "apple_home")
+    return "Apple Home";
+  if (r.by === "user")
+    return r.who && me && r.who === me ? "You in Home Assistant" : r.who ? `${r.who} in Home Assistant` : "Home Assistant";
+  if (r.by === "automation")
+    return r.name ? `Automation: ${r.name}` : "An automation";
+  if (r.by === "script")
+    return r.name ? `Script: ${r.name}` : "A script";
+  if (r.by === "contact")
+    return "Contact sensor";
+  return "Home Assistant";
+}
+function when(ms, now) {
+  const d = new Date(ms), n = new Date(now);
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(n) - day(d)) / 86400000);
+  if (diff === 0)
+    return clock(ms);
+  if (diff === 1)
+    return `yesterday ${clock(ms)}`;
+  return `${d.toLocaleDateString([], { weekday: "short" })} ${clock(ms)}`;
+}
+function windowState(cfg, helper, rows, now, me = "") {
+  const st = standing(rows);
+  const last = st[st.length - 1];
+  const state = helper === "on" ? "open" : helper === "off" ? "closed" : "unknown";
+  const k = st.length - 1;
+  const lastOpen = [...st].reverse().find((r) => r.to === "open");
+  const s = { cfg, state, exact: true, line: "", last };
+  if (state === "open" && lastOpen && (!last || last === lastOpen || last.to === "open")) {
+    const found = lastOpen.how === "found";
+    s.since = found && lastOpen.of !== undefined ? lastOpen.of : lastOpen.at;
+    s.exact = !found;
+    s.line = !found ? `Opened ${when(lastOpen.at, now)} · ${whoText(lastOpen, me)}` : lastOpen.of !== undefined ? `Open since before ${when(lastOpen.of, now)} · ${whoText(lastOpen, me)}` : `Found open ${when(lastOpen.at, now)} · ${lastOpen.nb !== undefined ? `opened after ${when(lastOpen.nb, now)}, time not known` : "opening time not known"}`;
+  } else if (state === "closed" && last && last.to === "closed") {
+    const prev = [...st.slice(0, k)].reverse().find((r) => r.to === "open");
+    if (last.how === "found")
+      s.line = last.of !== undefined ? `Closed since before ${when(last.of, now)}` : `Found closed ${when(last.at, now)}, closing time not known`;
+    else if (prev) {
+      const span = last.at - (prev.how === "found" && prev.of !== undefined ? prev.of : prev.at);
+      s.line = prev.how === "found" && span < 60000 ? `Closed ${when(last.at, now)}, had been open, time not known` : `Closed ${when(last.at, now)}, after ${prev.how === "found" ? "at least " : ""}${duration(span)}`;
+    } else
+      s.line = `Closed ${when(last.at, now)}`;
+  }
+  return s;
+}
+function stateText(s, now) {
+  if (s.state === "unknown")
+    return "Not known";
+  if (s.state === "closed")
+    return "Closed";
+  if (s.since === undefined)
+    return "Open";
+  if (now - s.since >= 24 * 3600000)
+    return `Open since ${when(s.since, now)}`;
+  return `Open for ${s.exact ? "" : "at least "}${duration(now - s.since)}`;
+}
+var spokenDur = (s, now) => s.since === undefined ? "" : now - s.since >= 24 * 3600000 ? ` since ${when(s.since, now)}` : ` for ${s.exact ? "" : "at least "}${durationSpoken(now - s.since)}`;
+var short2 = (s, now) => s.since === undefined ? "" : now - s.since >= 24 * 3600000 ? ` since ${when(s.since, now)}` : ` for ${s.exact ? "" : "at least "}${duration(now - s.since)}`;
+var NUM = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+function tileText(states, now) {
+  const open = states.filter((s) => s.state === "open");
+  const unknown = states.filter((s) => s.state === "unknown");
+  if (states.length && unknown.length === states.length)
+    return { text: "Not known", spoken: "Windows: not known", open: false };
+  const tail = unknown.length ? ` · ${unknown.map((s) => s.cfg.name).join(", ")} not known` : "";
+  const spokenTail = unknown.length ? `. ${unknown.map((s) => s.cfg.name).join(", ")} not known` : "";
+  if (!open.length)
+    return { text: `All closed${tail}`, spoken: `Windows: all closed${spokenTail}`, open: false };
+  if (open.length > 2 && open.length === states.length) {
+    const longest = open.reduce((a, b) => (a.since ?? now) <= (b.since ?? now) ? a : b);
+    return { text: `All ${NUM[open.length] ?? open.length} open, the longest${short2(longest, now)}`, spoken: `Windows: all ${NUM[open.length] ?? open.length} open, the longest${spokenDur(longest, now)}`, open: true };
+  }
+  const text = open.map((s) => `${s.cfg.name} open${short2(s, now)}`).join(" · ") + tail;
+  const spoken = "Windows: " + open.map((s) => `${s.cfg.name} open${spokenDur(s, now)}`).join(", ") + spokenTail;
+  return { text, spoken, open: true };
+}
+function renderWindowsTile(t) {
+  return `<button class="tile${t.open ? " full" : ""}" data-go="sheet:windows" aria-label="${esc(t.spoken)}"><span class="ic"><ha-icon icon="${t.open ? "mdi:window-open" : "mdi:window-closed"}"></ha-icon></span><span class="tx"><span class="tn">Windows</span><span class="ts">${dots2(t.text)}</span></span></button>`;
+}
+var NB2 = " ";
+var dots2 = (x) => esc(x).replace(/ · /g, `${NB2}· `).replace(/(\d) (min|h|s|AM|PM)\b/g, `$1${NB2}$2`);
+var voice = (s) => `${s.cfg.label ?? s.cfg.name}`;
+function switchHtml(s, ui) {
+  const busy = ui.saving?.id === s.cfg.id;
+  const part = (to, word) => {
+    const on = s.state === to;
+    const saving = busy && ui.saving.to === to;
+    return `<button class="sg${on ? " on" : ""}" data-go="win-set:${esc(s.cfg.id)}:${to}"${on ? ' aria-pressed="true"' : ' aria-pressed="false"'}${saving ? ' aria-disabled="true"' : ""}><span class="ck" aria-hidden="true">${on ? "✓" : ""}</span>${saving ? "Saving…" : word}</button>`;
+  };
+  return `<span class="seg2" role="group" aria-label="${esc(voice(s))}">${part("closed", "Closed")}${part("open", "Open")}</span>`;
+}
+function fixChoices(s) {
+  return s.state === "open" ? [
+    { fix: "found_closed", text: "It's closed", sub: "Found closed; since when not known" },
+    { fix: "already_open", text: "It was already open before the last change" }
+  ] : [
+    { fix: "found_open", text: "It's open", sub: "Found open; since when not known" },
+    { fix: "closed_now", text: "It was open, and I closed it just now" },
+    { fix: "already_closed", text: "It was already closed before the last change" }
+  ];
+}
+function renderWindowsSheet(states, ui, now) {
+  const rows = states.map((s) => {
+    const st = ui.status?.id === s.cfg.id ? ui.status : undefined;
+    const status = st ? `<span class="wsl"><span class="wst">${dots2(st.text)}</span>${st.kind === "saved" && st.ofs?.length ? `<button class="wu" data-go="win-undo:${esc(s.cfg.id)}" aria-label="Undo: ${esc(st.text)}">Undo</button>` : ""}</span>` : "";
+    return `<div class="wr" data-win="${esc(s.cfg.id)}"><span class="wt"><span class="wn">${dots2(s.cfg.label ?? s.cfg.name)}</span><span class="ws">${dots2(stateText(s, now))}</span>${s.line ? `<span class="wlc">${dots2(s.line)}</span>` : ""}</span>${switchHtml(s, ui)}${status}</div>`;
+  }).join("");
+  const under = ui.over ? ' aria-hidden="true" inert' : "";
+  return `<div class="sh wsh${ui.over ? " covered" : ""}"><div class="shh"${under}><h2 id="sh-t" tabindex="-1">Windows</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"${under}><p class="wnote">A record only: nothing moves the window. Tap when you open or close one.</p>${rows}<button class="flink" data-go="win-fix:open">Something not right? Fix the record<span aria-hidden="true"> ›</span></button></div>${ui.over ? overHtml(states, ui.over, now) : ""}</div>`;
+}
+var WIN_LIVE = '<p class="vh wlive" aria-live="polite"></p>';
+function overHtml(states, o, now) {
+  const row = (go, text, sub) => `<button class="oc" data-go="${esc(go)}"><span class="ocn">${dots2(text)}</span>${sub ? `<span class="ocs">${dots2(sub)}</span>` : ""}</button>`;
+  let body;
+  let back;
+  if (o.step === "pick") {
+    back = `<button class="back" data-go="win-fix:close">‹ Windows</button>`;
+    body = `<p class="slq">Which window?</p>${states.map((s) => row(`win-fix:pick:${s.cfg.id}`, s.cfg.label ?? s.cfg.name, `Recorded: ${stateText(s, now).replace(/^Open/, "open").replace(/^Closed/, "closed").replace(/^Not known/, "not known")}`)).join("")}`;
+  } else {
+    const s = states.find((x) => x.cfg.id === o.id);
+    back = `<button class="back" data-go="win-fix:back">‹ Back</button>`;
+    body = `<p class="slq"><b>${dots2(s.cfg.label ?? s.cfg.name)}</b><br>Recorded ${s.state === "open" ? "open" : "closed"}. What did you find?</p>${fixChoices(s).map((c) => row(`win-fix:do:${s.cfg.id}:${c.fix}`, c.text, c.sub)).join("")}`;
+  }
+  return `<div class="ovl" data-go="win-fix:close"></div><div class="slide" role="dialog" aria-modal="true" aria-labelledby="sl-t"><div class="grab" aria-hidden="true"></div><div class="slh">${back}<h3 id="sl-t" tabindex="-1">Fix the record</h3><span aria-hidden="true"></span></div><div class="slb">${body}</div></div>`;
+}
+function fixAnnounce(s, fix) {
+  const n = s.cfg.label ?? s.cfg.name;
+  const m = {
+    found_open: ["Recorded: found open", `Recorded: ${n} found open, opening time not known`],
+    found_closed: ["Recorded: found closed", `Recorded: ${n} found closed, closing time not known`],
+    closed_now: ["Recorded: found open, closed now", `Recorded: ${n} found open and closed now`],
+    already_open: ["Recorded: already open before the last change", `Recorded: ${n} was already open before the last change`],
+    already_closed: ["Recorded: already closed before the last change", `Recorded: ${n} was already closed before the last change`]
+  };
+  const [status, announce] = m[fix] ?? ["Recorded", `Recorded: ${n}`];
+  return { status, announce };
+}
+var windowsCss = `
+  .wsh { container: wsh / inline-size; position: relative; }
+  .wsh .wnote { margin: 0; padding: 8px 0 4px; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .wsh .wr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 12px 0; border-top: 1px solid var(--divider-color); }
+  .wsh .wnote + .wr { border-top: 0; }
+  .wsh .wt { display: flex; flex-direction: column; min-width: 0; }
+  .wsh .wn { font-size: 17px; line-height: 24px; font-weight: 700; overflow-wrap: break-word; }
+  .wsh .ws { font-size: 16px; line-height: 22px; overflow-wrap: break-word; }
+  .wsh .wlc { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: break-word; }
+  .wsh .wsl { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+  .wsh .wst { font-size: 15px; line-height: 20px; font-weight: 600; }
+  .wsh .wu { width: auto; min-width: 88px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 22px; font: inherit; font-size: 15px; font-weight: 600;
+             color: var(--primary-text-color); background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); cursor: pointer; }
+  /* the state is the control: Closed | Open, the current part filled and bold with a check mark (owner decision 6) */
+  .seg2 { display: inline-grid; grid-template-columns: 1fr 1fr; justify-self: start; margin-top: 8px; border-radius: 12px;
+          box-shadow: inset 0 0 0 1px var(--secondary-text-color); width: 248px; max-width: 100%; }
+  .seg2 .sg { width: auto; min-height: 44px; padding: 0 12px; border: 0; border-radius: 12px; font: inherit; font-size: 16px; font-weight: 400; cursor: pointer;
+              color: var(--primary-text-color); background: none; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
+  .seg2 .sg.on { background: var(--primary-text-color); color: var(--card-background-color); font-weight: 700; }
+  .seg2 .sg .ck { display: inline-block; width: 1em; text-align: center; }
+  .seg2 .sg:not(.on) .ck { display: none; }
+  .seg2 .sg:focus-visible, .wsh .flink:focus-visible, .wsh .oc:focus-visible, .wsh .back:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  /* Fix the record: a small quiet link, then a card that slides in over the sheet (owner decision 8) */
+  .wsh .flink { display: block; width: auto; min-height: 44px; margin: 8px 0 4px; padding: 0; border: 0; background: none; font: inherit; font-size: 15px;
+                line-height: 20px; color: var(--secondary-text-color); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; text-align: left; }
+  .wsh .ovl { position: absolute; inset: 0; background: rgba(0,0,0,.35); z-index: 3; }
+  .wsh .slide { position: absolute; left: 0; right: 0; bottom: 0; max-height: calc(100% - 56px); z-index: 4; display: flex; flex-direction: column;
+                border-radius: 16px 16px 0 0; background: var(--card-background-color); box-shadow: 0 -2px 16px rgba(0,0,0,.25); animation: wslide .2s ease-out; }
+  @keyframes wslide { from { transform: translateY(24px); opacity: .6; } }
+  @media (prefers-reduced-motion: reduce) { .wsh .slide { animation: none; } }
+  .wsh .grab { width: 36px; height: 5px; border-radius: 3px; margin: 6px auto 0; background: var(--divider-color); }
+  .wsh .slh { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 2px 8px 6px; border-bottom: 1px solid var(--divider-color); }
+  .wsh .slh h3 { margin: 0; font-size: 17px; line-height: 24px; font-weight: 700; text-align: center; }
+  .wsh .slh h3:focus { outline: none; }
+  .wsh .back { justify-self: start; width: auto; min-height: 44px; padding: 0 10px; border: 0; background: none; font: inherit; font-size: 16px; font-weight: 600;
+               color: var(--primary-text-color); cursor: pointer; white-space: nowrap; }
+  .wsh .slb { overflow-y: auto; padding: 8px 16px 16px; display: grid; gap: 8px; align-content: start; }
+  .wsh .slq { margin: 0 0 4px; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .wsh .slq b { color: var(--primary-text-color); font-size: 16px; line-height: 22px; }
+  .wsh .oc { display: grid; width: 100%; min-height: 44px; padding: 10px 14px; border: 0; border-radius: 12px; text-align: left; font: inherit; cursor: pointer;
+             color: var(--primary-text-color); background: rgba(var(--rgb-primary-text-color, 95,99,104), .08); }
+  .wsh .ocn { font-size: 16px; line-height: 22px; font-weight: 600; }
+  .wsh .ocs { font-size: 14px; line-height: 20px; }
+  /* large text (a narrow sheet in CSS px): the switch's parts stack, each full width */
+  @container wsh (max-width: 300px) {
+    .seg2 { width: 100%; grid-template-columns: 1fr; }
+    .wsh .shh { flex-wrap: wrap; }
+  }
+`;
 
 // src/home-glass-card.ts
 var css = `
@@ -2315,10 +2710,24 @@ class HomeGlassCard extends HTMLElement {
         window.dispatchEvent(new CustomEvent("location-changed"));
       } else if (kind === "more-info") {
         this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: arg }, bubbles: true, composed: true }));
+      } else if (kind === "sheet" && arg === "windows") {
+        const d = this.root.querySelector("dialog.sheet");
+        if (!d || !this._hass || !this.config?.windows)
+          return;
+        this.opener = e.target.closest("[data-go]") ?? undefined;
+        this.openerGo = go;
+        this.winUi = {};
+        this.sheetKind = "windows";
+        d.innerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now()) + WIN_LIVE;
+        d.showModal();
+        d.querySelector("#sh-t")?.focus();
+      } else if (kind === "win-set" || kind === "win-undo" || kind === "win-fix") {
+        this.onWindow(kind, arg);
       } else if (kind === "sheet") {
         const d = this.root.querySelector("dialog.sheet");
         if (!d || !this._hass || !this.config)
           return;
+        this.sheetKind = "limits";
         d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "");
         d.showModal();
         d.querySelector("#sh-t")?.focus();
@@ -2414,12 +2823,171 @@ class HomeGlassCard extends HTMLElement {
       this.storyCache = { key, stories: buildStories(entries, items, this.metaOf(), now, this.histStart, { days: Math.round((this.config?.hours ?? 240) / 24) }) };
     return this.storyCache.stories;
   }
+  sheetKind;
+  winUi = {};
+  winTimer;
+  windowStates(now = Date.now()) {
+    const w = this.config?.windows;
+    const h = this._hass;
+    if (!w || !h)
+      return [];
+    return w.items.map((c) => windowState(c, h.states[c.entity]?.state, parseWinRows(c.log ? this.hist[c.log] ?? [] : []), now, h.user?.name ?? ""));
+  }
+  refreshWindows(focus) {
+    const d = this.root.querySelector("dialog.sheet");
+    if (!d?.open || this.sheetKind !== "windows")
+      return;
+    const top = d.querySelector(".shb")?.scrollTop ?? 0;
+    const had = focus ?? this.root.activeElement?.dataset?.go;
+    const sh = d.querySelector(".wsh");
+    if (sh)
+      sh.outerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now());
+    else
+      d.innerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now()) + WIN_LIVE;
+    if (this.winUi.announce) {
+      const live = d.querySelector(".wlive");
+      if (live)
+        live.textContent = this.winUi.announce;
+      this.winUi.announce = undefined;
+    }
+    const b = d.querySelector(".shb");
+    if (b)
+      b.scrollTop = top;
+    const f = focus === "#sl-t" ? d.querySelector("#sl-t") : had ? d.querySelector(`[data-go="${CSS.escape(had)}"]`) : null;
+    f?.focus();
+  }
+  onWindow(kind, arg) {
+    const h = this._hass;
+    const w = this.config?.windows;
+    if (!h || !w)
+      return;
+    const [script, service] = (w.fix ?? "script.window_fix").split(".");
+    const states = this.windowStates();
+    const byId = (id) => states.find((s) => s.cfg.id === id);
+    const had = (id) => {
+      const log = w.items.find((x) => x.id === id)?.log;
+      return rowsBefore(parseWinRows(log ? this.hist[log] ?? [] : []));
+    };
+    const fix = (id, what, of) => Promise.resolve(h.callService?.(script, service, { window: id, fix: what, ...of !== undefined ? { of } : {} }));
+    const failAfter = (id, focus) => {
+      clearTimeout(this.winTimer);
+      this.winTimer = window.setTimeout(() => {
+        if (this.winUi.status?.id !== id || this.winUi.status.kind !== "saving")
+          return;
+        this.winUi = { status: { id, kind: "failed", text: "Not saved: try again" }, announce: "Not saved: try again" };
+        this.refreshWindows(focus);
+      }, 1e4);
+    };
+    if (kind === "win-set") {
+      const [id, to] = arg.split(":");
+      const s = byId(id);
+      if (!s || s.state === to || this.winUi.saving)
+        return;
+      this.winUi = { saving: { id, to, since: Date.now(), before: had(id) } };
+      h.callService?.("input_boolean", to === "open" ? "turn_on" : "turn_off", { entity_id: s.cfg.entity });
+      clearTimeout(this.winTimer);
+      this.winTimer = window.setTimeout(() => {
+        if (this.winUi.saving?.id !== id)
+          return;
+        this.winUi = { status: { id, kind: "failed", text: "Not saved: try again" }, announce: "Not saved: try again" };
+        this.refreshWindows(`win-set:${id}:${to}`);
+      }, 1e4);
+      this.refreshWindows(`win-set:${id}:${to}`);
+    } else if (kind === "win-undo") {
+      const s = byId(arg);
+      if (!s)
+        return;
+      const st = this.winUi.status;
+      const ofs = st?.id === arg && st.kind === "saved" ? st.ofs : undefined;
+      if (!ofs?.length)
+        return;
+      const back = st.text === "Recorded" ? `Undone: back to ${s.state === "open" ? "closed" : "open"}` : "Undone";
+      const focus = `win-set:${arg}:${s.state === "open" ? "closed" : "open"}`;
+      this.winUi = { status: { id: arg, kind: "saving", text: "Saving…" } };
+      this.refreshWindows(focus);
+      (async () => {
+        try {
+          for (const of of ofs)
+            await fix(arg, "undo", of);
+          this.winUi = { status: { id: arg, kind: "undone", text: back }, announce: `${s.cfg.label ?? s.cfg.name}: ${back.toLowerCase()}` };
+        } catch {
+          this.winUi = { status: { id: arg, kind: "failed", text: "Not undone: try again" }, announce: "Not undone: try again" };
+        }
+        this.refreshWindows(focus);
+      })();
+    } else if (kind === "win-fix") {
+      const [step, id, what] = arg.split(":");
+      if (step === "open") {
+        this.winUi = { over: { step: "pick" } };
+        this.refreshWindows("#sl-t");
+      } else if (step === "close") {
+        this.winUi = {};
+        this.refreshWindows("win-fix:open");
+      } else if (step === "back") {
+        this.winUi = { over: { step: "pick" } };
+        this.refreshWindows("#sl-t");
+      } else if (step === "pick" && id) {
+        this.winUi = { over: { step: "choose", id } };
+        this.refreshWindows("#sl-t");
+      } else if (step === "do" && id && what) {
+        const s = byId(id);
+        if (!s)
+          return;
+        const a = fixAnnounce(s, what);
+        this.winUi = { status: { id, kind: "saving", text: "Saving…", since: Date.now(), want: rowsWritten(what), before: had(id), done: a.status, say: a.announce } };
+        failAfter(id, "win-fix:open");
+        fix(id, what).catch(() => {
+          if (this.winUi.status?.id !== id || this.winUi.status.kind !== "saving")
+            return;
+          clearTimeout(this.winTimer);
+          this.winUi = { status: { id, kind: "failed", text: "Not saved: try again" }, announce: "Not saved: try again" };
+          this.refreshWindows("win-fix:open");
+        });
+        this.refreshWindows("win-fix:open");
+      }
+    }
+  }
+  windowsChanged() {
+    const sv = this.winUi.saving;
+    if (sv) {
+      const s = this.windowStates().find((x) => x.cfg.id === sv.id);
+      if (s && s.state === sv.to) {
+        clearTimeout(this.winTimer);
+        this.winUi = { status: { id: sv.id, kind: "saved", text: "Recorded", since: sv.since, want: 1, before: sv.before }, announce: `Recorded: ${s.cfg.label ?? s.cfg.name} ${sv.to}` };
+      }
+    }
+    this.winUndoRow();
+    this.refreshWindows();
+  }
+  winUndoRow() {
+    const st = this.winUi.status;
+    if (!st || st.kind !== "saved" && st.kind !== "saving" || st.ofs || st.since === undefined || !st.want || !st.before)
+      return;
+    const cfg = this.config?.windows?.items.find((w) => w.id === st.id);
+    const ofs = cfg?.log ? undoTargets(parseWinRows(this.hist[cfg.log] ?? []), st.since, st.want, st.before) : undefined;
+    if (!ofs)
+      return;
+    if (st.kind === "saving") {
+      clearTimeout(this.winTimer);
+      this.winUi = { status: { ...st, kind: "saved", text: st.done ?? "Recorded", ofs }, announce: st.say };
+    } else
+      st.ofs = ofs;
+  }
+  windowsTile() {
+    if (!this.config?.windows?.items.length)
+      return;
+    const t = tileText(this.windowStates(), Date.now());
+    return { html: renderWindowsTile(t), open: t.open };
+  }
   wireSheet(d) {
     d.addEventListener("click", (e) => {
       if (e.target === d)
         d.close();
     });
     d.addEventListener("close", () => {
+      this.sheetKind = undefined;
+      this.winUi = {};
+      clearTimeout(this.winTimer);
       const again = this.openerGo ? this.root.querySelector(`[data-go="${CSS.escape(this.openerGo)}"]`) : null;
       const back = this.opener?.isConnected ? this.opener : again ?? this.root.querySelector('[data-go="sheet:limits"]');
       this.opener = undefined;
@@ -2452,6 +3020,7 @@ class HomeGlassCard extends HTMLElement {
     this.hiding = !!want;
   }
   hist = {};
+  histSeq = 0;
   histStart;
   statusState;
   histState = [];
@@ -2505,9 +3074,10 @@ class HomeGlassCard extends HTMLElement {
     const h = this._hass;
     if (!h?.callWS)
       return;
-    const ids = this.logsOf().map((l) => l.entity);
+    const ids = this.histIds();
     const startMs = Date.now() - (c.hours ?? 240) * 3600000;
     const start = new Date(startMs).toISOString();
+    const seq = ++this.histSeq;
     try {
       const r = await h.callWS({
         type: "history/history_during_period",
@@ -2518,23 +3088,40 @@ class HomeGlassCard extends HTMLElement {
         minimal_response: false,
         no_attributes: true
       });
+      if (seq !== this.histSeq)
+        return;
       this.histStart = startMs;
-      this.hist = Object.fromEntries(ids.map((id) => [id, r[id] ?? []]));
+      const old = this.hist;
+      this.hist = Object.fromEntries(ids.map((id) => {
+        const rows = r[id] ?? [];
+        const lastT = rows.at(-1)?.lc ?? rows.at(-1)?.lu ?? 0;
+        const have = new Set(rows.map((x) => x.s));
+        return [id, [...rows, ...(old[id] ?? []).filter((x) => (x.lc ?? x.lu ?? 0) >= lastT && !have.has(x.s))]];
+      }));
     } catch {
+      if (seq !== this.histSeq)
+        return;
       this.hist = {};
     }
     this.mergeCurrent();
     this.renderHistory();
+    if (this.sheetKind === "windows") {
+      this.winUndoRow();
+      this.refreshWindows();
+    }
+  }
+  histIds() {
+    const w = this.config?.layout === "home" ? (this.config.windows?.items ?? []).map((x) => x.log).filter((e) => !!e) : [];
+    return [...new Set([...this.logsOf().map((l) => l.entity), ...w])];
   }
   mergeCurrent() {
-    for (const { entity } of this.logsOf()) {
+    for (const entity of this.histIds()) {
       const s = this._hass?.states[entity];
       if (!s)
         continue;
       const rows = this.hist[entity] ??= [];
       const t = Date.parse(s.last_changed ?? "") / 1000;
-      const last = rows[rows.length - 1];
-      if (!last || last.s !== s.state && Math.abs((last.lc ?? last.lu ?? 0) - t) > 0.5)
+      if (!rows.slice(-8).some((x) => x.s === s.state))
         rows.push({ s: s.state, lc: t });
     }
   }
@@ -2576,7 +3163,7 @@ class HomeGlassCard extends HTMLElement {
     }
     this.last = [];
     this.histState = [];
-    if (this.config.activity?.logs?.length && this.isConnected && this.timer == null)
+    if ((this.config.activity?.logs?.length || this.config.windows?.items.length) && this.isConnected && this.timer == null)
       this.timer = window.setInterval(() => this.renderHistory(), 60000);
     this.stopForecast();
   }
@@ -2593,6 +3180,7 @@ class HomeGlassCard extends HTMLElement {
       if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {
         this.histState = now;
         this.statusState = st;
+        this.mergeCurrent();
         this.loadHistory();
       } else if (st !== this.statusState) {
         this.statusState = st;
@@ -2602,10 +3190,11 @@ class HomeGlassCard extends HTMLElement {
     }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected)
       this.startForecast();
-    if (this.config.layout === "home" && this.config.activity?.logs?.length) {
-      const logs = this.logsOf().map((l) => hass.states[l.entity]);
+    if (this.config.layout === "home" && this.histIds().length) {
+      const logs = this.histIds().map((e) => hass.states[e]);
       if (logs.length !== this.histState.length || logs.some((x, i) => x !== this.histState[i])) {
         this.histState = logs;
+        this.mergeCurrent();
         this.loadHistory();
       }
     }
@@ -2616,10 +3205,12 @@ class HomeGlassCard extends HTMLElement {
     this.last = now;
     this.classList.toggle("dark", dark);
     this.render(hass);
+    if (this.sheetKind === "windows")
+      this.windowsChanged();
   }
   connectedCallback() {
     this.syncTabs();
-    if ((this.config?.layout === "history" || this.config?.activity?.logs?.length) && this.timer == null)
+    if ((this.config?.layout === "history" || this.config?.activity?.logs?.length || this.config?.windows?.items.length) && this.timer == null)
       this.timer = window.setInterval(() => this.renderHistory(), 60000);
     window.addEventListener("location-changed", this.onLocation);
     window.addEventListener("popstate", this.onLocation);
@@ -2656,10 +3247,10 @@ class HomeGlassCard extends HTMLElement {
     const config = this.config;
     if (config.layout === "home") {
       if (!this.root.querySelector("#home")) {
-        this.root.innerHTML = `<style>${homeCss}${historyCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+        this.root.innerHTML = `<style>${homeCss}${historyCss}${windowsCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
         this.wireSheet(this.root.querySelector("dialog.sheet"));
       }
-      this.root.querySelector("#home").innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml());
+      this.root.querySelector("#home").innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile());
       return;
     }
     const rooms = view(config, hass.states);
