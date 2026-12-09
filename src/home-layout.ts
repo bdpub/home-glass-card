@@ -102,6 +102,27 @@ export const homeCss = `
   a.src .sn { color: var(--primary-color); text-decoration: underline; text-underline-offset: 2px; font-weight: 600; }
   a.src .ar { margin-left: auto; color: var(--secondary-text-color); font-size: 16px; }
   a.src:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+
+  /* Large text (#44): when Home is narrow for its text (200 % text on a phone), restructure, never drop a label:
+     tiles and weather wells go one column; a room's name takes its own line above its humidity and temperature; a
+     panel row stacks where · what · value; the panel's name and "Limits ›" wrap. Same threshold as the stories, the
+     Windows sheet and the Outside air panel. */
+  .hm { container: home / inline-size; }
+  @container home (max-width: 300px) {
+    .home { grid-template-columns: minmax(0, 1fr); }
+    .wg { grid-template-columns: minmax(0, 1fr); }
+    .wv { white-space: normal; overflow-wrap: break-word; }
+    .rc { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+    .rn { grid-column: 1 / -1; white-space: normal; overflow-wrap: break-word; }
+    .pt { display: block; }
+    .pr { display: grid; grid-template-columns: minmax(0, 1fr); padding: 6px 0; }
+    .pr + .pr { border-top: 1px solid var(--divider-color); }
+    .pw, .pk, .pv { white-space: normal; overflow-wrap: break-word; }
+    .pw:empty, .pv:empty { display: none; }
+    .pc { grid-column: 1; width: auto; min-width: 0; }
+    .more .pk { grid-column: 1; }
+    .tn.eb { flex-wrap: wrap; column-gap: 8px; }
+  }
 `;
 
 export { chem, spoken } from "./util";
