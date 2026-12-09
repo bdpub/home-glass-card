@@ -215,6 +215,25 @@ opened / Living Room · Apple Home", "closed · open 17 min", "found open", "Rec
 filter; a purifier's story gets the steps of the windows in its room, and a found one adds "A window may have been open
 during this: it wasn't recorded."
 
+**Outside air** (v0.26.0-beta.2, #51). Facts only, no advice: a panel on Home while the outdoor PM2.5 is at Caution
+or Warning, or its readings are missing; nothing at `ok` or `unknown`. `outdoor: {name, level, average, latest, log,
+source}` on the Home layout: `level` is the one sensor that owns the level (its state: `ok | unknown | caution | warning | missing`,
+hysteresis included; no attributes needed), `average` the 30-minute average sensor, `latest` the source sensor (the
+latest reading), `log` the level log (an `input_text` with
+`{"t":"lvl","from":…,"to":…,"avg":…,"now":…,"at":…}` rows; `missing` adds `"why"`, `"last"`), `source` the source in
+words for the Limits sheet (keep it in your own config). The panel: "Caution: PM2.5 above the WHO guideline" /
+"Warning: PM2.5 above the EU daily limit"; the row "Outside · PM2.5, 30-min average · 18 µg/m³" with "latest 21 ·
+average above 15 since 9:31 AM" (since the run of Caution-or-higher rows began; "at Warning since …" while the level
+is held under its limit); a row per window recorded open in the window buttons' words ("Open for at least 22 min ·
+found open 9:57 AM"), or "Windows · All recorded closed"; "Inside · PM2.5 within limits · 8 µg/m³ / highest: <room>"
+while every room is within limits. Missing: grey, "Outdoor reading missing since 9:12 AM" (the `last` of the log's newest row, when it is
+the one to `missing`; else no time), the window rows, no number. Order: by level, indoor first at the same level; the grey panel below every indoor panel. The head opens
+the Limits sheet: WHO 24-hour guideline 15, EU daily limit 25 (Directive 2024/2881, from 2030), each applied here to a
+30-minute average. Activity (a log with `type: outdoor`, room e.g. "Outside"): quiet rows "Caution: PM2.5 above the
+WHO guideline · 30-min average 16", "Back within limits · 30-min average 13", "Outdoor reading missing since …"; the
+left-open push's `why: smoky` reads "Outdoor PM2.5 above the EU daily limit · 30-min average 26" (with the nudge
+row's `avg`). VoiceOver hears the level first and one spoken form ("PM 2.5", "30-minute", minutes).
+
 **The story behind a row** (v0.25.0-beta.4). Tapping a purifier's row (or an air row) opens the whole episode it
 belongs to, oldest first, the tapped step marked "This row". A story belongs to one purifier: it starts at its first
 row away from Auto (a decision, a command, a person's change), or earlier at the start of an air rise on the purifier's

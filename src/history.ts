@@ -1,4 +1,5 @@
 import { chem, clock, clockRange, duration, durationSpoken, esc } from "./util";
+import { sayOut } from "./outdoor";
 import { backDown, downLine, lasted, obsLine, readingLabel, readingUnit, rose } from "./air-change";
 import { readingLevel } from "./model";
 export { clock };
@@ -53,7 +54,10 @@ export type Entry =
   // a window's recorded change (window buttons, #43): event (how now), correction (found; with `of`, re-timed), undo
   | { kind: "win"; time: number; to: "open" | "closed"; how: string; by: string; who: string; name: string; nb?: number; of?: number; at: number; source?: string; raw?: string }
   // the left-open push was sent (once per opening): `why` smoky | cold | cool | dry, `min` the minutes it had been open
-  | { kind: "nudge"; time: number; why: string; min?: number; since?: number; source?: string; raw?: string };
+  | { kind: "nudge"; time: number; why: string; min?: number; since?: number; avg?: number; source?: string; raw?: string }
+  // the outdoor level changed (#51, the outdoor level log): from, to (ok | caution | warning | missing), the 30-min
+  // average then; missing adds `last` (the newest sample)
+  | { kind: "lvl"; time: number; from: string; to: string; avg?: number; last?: number; source?: string; raw?: string };
 
 // not-confirmed: no report from the purifier within 6 min, from records that can't tell an echo from a report
 export type Status = "applied" | "waiting" | "not-applied" | "not-confirmed";
@@ -78,7 +82,8 @@ export type Item =
   // a window's change; `undone`: the row an undo took back (one "Recorded by mistake" row); `opened`: the open row a
   // close ends (for "open 17 min")
   | { kind: "win"; entry: Win; undone?: Win; opened?: Win }
-  | { kind: "nudge"; entry: Extract<Entry, { kind: "nudge" }>; found?: boolean };
+  | { kind: "nudge"; entry: Extract<Entry, { kind: "nudge" }>; found?: boolean }
+  | { kind: "lvl"; entry: Extract<Entry, { kind: "lvl" }> };
 
 /**
  * How long the state a change left had lasted (presentation, derived from the log's own times; nothing is stored).
@@ -169,7 +174,8 @@ export function parseEntries(rows: RawState[], source?: string, opts: ParseOptio
     }
     else if (v.t === "trc" && str("cid")) out.push({ kind: "trc", time, cid: str("cid"), d: v, source, raw });
     else if (v.t === "conf" && level("to")) out.push({ kind: "conf", time, to: level("to"), d: v, source, raw });
-    else if (v.t === "nudge") out.push({ kind: "nudge", time, why: str("why"), min: typeof v.min === "number" ? v.min : undefined, since: typeof v.since === "number" ? v.since * 1000 : undefined, source, raw });
+    else if (v.t === "nudge") out.push({ kind: "nudge", time, why: str("why"), min: typeof v.min === "number" ? v.min : undefined, since: typeof v.since === "number" ? v.since * 1000 : undefined, avg: typeof v.avg === "number" ? v.avg : undefined, source, raw });
+    else if (v.t === "lvl" && str("to")) out.push({ kind: "lvl", time, from: str("from"), to: str("to"), avg: typeof v.avg === "number" ? v.avg : undefined, last: typeof v.last === "number" ? v.last * 1000 : undefined, source, raw });
     else if (v.t === "win" && (v.to === "open" || v.to === "closed")) {
       const ms = (k: string) => (typeof v[k] === "number" ? (v[k] as number) * 1000 : undefined);
       out.push({ kind: "win", time, to: v.to, how: str("how") || "now", by: str("by"), who: str("who"), name: str("name"), nb: ms("nb"), of: ms("of"), at: ms("at") ?? time, source, raw });
@@ -279,6 +285,7 @@ export function pairEntries(entries: Entry[], now: number, windowMs = 360_000): 
   for (const e of entries) if (e.kind === "plan" && !used.has(e)) items.push({ kind: "plan", entry: e });
   for (const e of entries) if (e.kind === "obs") items.push({ kind: "obs", entry: e });
   items.push(...winItems(entries));
+  for (const e of entries) if (e.kind === "lvl") items.push({ kind: "lvl", entry: e });
   // a reminder: was the opening it counts from found (then "at least")? the win row at its `since`
   for (const e of entries)
     if (e.kind === "nudge") {
@@ -587,8 +594,15 @@ const obsDetail = (o: Obs) =>
   o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
 
 export function describe(i: Item): Row {
+  if (i.kind === "lvl") {
+    const e = i.entry;
+    const what =
+      e.to === "caution" ? "Caution: PM2.5 above the WHO guideline" : e.to === "warning" ? "Warning: PM2.5 above the EU daily limit" : e.to === "missing" ? `Outdoor reading missing${e.last !== undefined ? ` since ${clock(e.last)}` : ""}` : "Back within limits";
+    return { tone: "normal", flag: "", what, cause: { kind: "other", label: "", text: e.avg !== undefined && e.to !== "missing" ? `30-min average ${Math.round(e.avg)}` : "" }, by: "", note: "", time: e.time, source: e.source };
+  }
   if (i.kind === "nudge") {
-    const why: Record<string, string> = { smoky: "Smoky outside", cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
+    // #51 (owner decision 1): neutral words; the code `smoky` stays, with the 30-min average the panel shows
+    const why: Record<string, string> = { smoky: `Outdoor PM2.5 above the EU daily limit${i.entry.avg !== undefined ? ` · 30-min average ${Math.round(i.entry.avg)}` : ""}`, cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
     const e = i.entry;
     // what's known: open since the opening (the row's `since`), "at least" when it was found; else the rule's minutes "or more"
     const open = e.since !== undefined ? ` ${i.found ? "at least " : ""}${duration(e.time - e.since)}` : e.min ? ` ${duration(e.min * 60_000)} or more` : "";
@@ -914,7 +928,7 @@ export const itemKey = (i: Item) => `${i.entry.source ?? ""}|${i.entry.time}|${i
  */
 export type Tier = "prominent" | "standard" | "quiet";
 export function tierOf(i: Item, m: Meta, r: Row = describe(i)): Tier {
-  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || r.tone === "unconfirmed") return "quiet"; // windows: owner decision 4
+  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || i.kind === "lvl" || r.tone === "unconfirmed") return "quiet"; // windows: owner decision 4
   if (r.level || r.tone === "alert" || r.tone === "waiting") return "prominent";
   if (i.kind === "obs") return i.entry.dir === "down" ? "quiet" : "standard";
   if (i.kind === "cmd") return "standard";
@@ -1025,6 +1039,14 @@ const segs = (place: string, detail: string) => {
 
 export function renderRow(i: Item, m: Meta, withRoom = true): string {
   if (i.kind === "win" || i.kind === "nudge") return renderWinRow(i, m, withRoom);
+  if (i.kind === "lvl") {
+    // the outdoor level (#51): a quiet row, its room the log's ("Outside"); VoiceOver hears the level first
+    const r = describe(i);
+    const sub = segs(withRoom ? m.room : "", r.cause.text);
+    const lead = r.what.match(/^(Caution|Warning): (.*)$/);
+    const spoken = sayOut((lead ? [`${lead[1]}: ${m.room}`, lead[2], r.cause.text, clock(r.time)] : [m.room, r.what, r.cause.text, clock(r.time)]).filter(Boolean).join(". "));
+    return `<li class="ev quiet win"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(r.what)}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
+  }
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
@@ -1071,7 +1093,8 @@ function renderWinRow(i: Extract<Item, { kind: "win" | "nudge" }>, m: Meta, with
   const r = describe(i);
   const what = r.what.replace(/\bWindow\b/, m.device || "Window");
   const sub = segs(withRoom ? m.room : "", r.cause.text);
-  const spoken = [`Window, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", ");
+  // one spoken form with the outdoor panel: "PM 2.5", "30-minute", minutes in words
+  const spoken = sayOut([`Window, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", "));
   return `<li class="ev quiet win"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(
     what,
   )}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
@@ -1168,6 +1191,7 @@ function wasNotes(c: Chg | undefined, now: number, named?: Was): string[] {
 /** Every record behind one event, in time order: what was decided, sent, observed, and what confirmed it. */
 export function eventRecords(i: Item, windowMs = 360_000, now = Date.now()): Record_[] {
   const ask = (e: Cmd | Plan) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  if (i.kind === "lvl") return [{ t: i.entry.time, kind: "Outdoor level", text: describe(i).what, note: describe(i).cause.text || undefined }];
   if (i.kind === "nudge") return [{ t: i.entry.time, kind: "Reminder sent", text: describe(i).what.replace(/^Reminder sent: /, ""), note: describe(i).cause.text || undefined }];
   if (i.kind === "win") {
     const w = (e: Win) => ({ t: e.at, kind: e.how === "undo" ? "Undone" : e.how === "found" ? "Found" : "Recorded", text: e.how === "undo" ? "The record before it was taken back" : e.to === "open" ? "Open" : "Closed", note: winWho(e) });

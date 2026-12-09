@@ -10,6 +10,7 @@ import { type Story, buildStories, renderStorySheet, storyCss, storyFor } from "
 import { type Filter, activityCss, filterQuery, parseFilter, renderControls, renderResults } from "./activity";
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 import { esc } from "./util";
+import { outdoorCss, outdoorPanel, outdoorProblem, outdoorView } from "./outdoor";
 import { type WinState, type WinUi, WIN_LIVE, fixAnnounce, parseWinRows, renderWindowsSheet, renderWindowsTile, rowsBefore, rowsWritten, tileText, undoTargets, windowState, windowsCss } from "./windows";
 
 interface Hass {
@@ -144,7 +145,9 @@ class HomeGlassCard extends HTMLElement {
         if (!d || !this._hass || !this.config) return;
         this.sheetKind = "limits";
         // content is a snapshot taken on open; hass updates re-render the page behind it, not the sheet
-        d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "");
+        const o = this.outdoor();
+        const out = o ? outdoorProblem(o) : undefined;
+        d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "", out ? [out] : []);
         d.showModal();
         d.querySelector<HTMLElement>("#sh-t")?.focus(); // the title, not Close: announces the sheet, no focus ring on touch
       } else if (kind === "event") {
@@ -380,6 +383,18 @@ class HomeGlassCard extends HTMLElement {
     } else st.ofs = ofs;
   }
 
+  /** The Outside air panel's facts (#51): the level sensor, the averages, the level log, the windows. */
+  private outdoor() {
+    const c = this.config;
+    if (!c?.outdoor || !this._hass) return undefined;
+    const states = this._hass.states as unknown as Parameters<typeof outdoorView>[1];
+    return outdoorView(c, states, c.outdoor.log ? (this.hist[c.outdoor.log] ?? []) : [], c.windows?.items.length ? this.windowStates() : undefined);
+  }
+  private outdoorHtml(): { level: "caution" | "warning" | "missing"; html: string } | undefined {
+    const o = this.outdoor();
+    return o ? { level: o.level, html: outdoorPanel(o, Date.now()) } : undefined;
+  }
+
   /** The Home tile's HTML (always there when windows are configured; plain). */
   private windowsTile(): { html: string; open: boolean } | undefined {
     if (!this.config?.windows?.items.length) return undefined;
@@ -526,7 +541,7 @@ class HomeGlassCard extends HTMLElement {
   /** The newest entry may not be in the recorder yet: append the live state if it's missing. */
   /** Every log the card reads history for: the Activity logs and, on Home, the windows' logs. */
   private histIds(): string[] {
-    const w = this.config?.layout === "home" ? (this.config.windows?.items ?? []).map((x) => x.log).filter((e): e is string => !!e) : [];
+    const w = this.config?.layout === "home" ? [...(this.config.windows?.items ?? []).map((x) => x.log), this.config.outdoor?.log].filter((e): e is string => !!e) : [];
     return [...new Set([...this.logsOf().map((l) => l.entity), ...w])];
   }
   private mergeCurrent() {
@@ -667,10 +682,10 @@ class HomeGlassCard extends HTMLElement {
     if (config.layout === "home") {
       // the dialog lives outside the re-rendered part, so a state update never closes an open sheet
       if (!this.root.querySelector("#home")) {
-        this.root.innerHTML = `<style>${homeCss}${historyCss}${windowsCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+        this.root.innerHTML = `<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
         this.wireSheet(this.root.querySelector<HTMLDialogElement>("dialog.sheet")!);
       }
-      this.root.querySelector("#home")!.innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile());
+      this.root.querySelector("#home")!.innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml());
       return;
     }
     const rooms = view(config, hass.states);

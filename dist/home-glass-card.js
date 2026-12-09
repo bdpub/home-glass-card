@@ -148,6 +148,8 @@ function validate(config) {
   for (const r of c.rooms)
     if (!r || typeof r.name !== "string")
       throw new Error("home-glass-card: every room needs a `name`");
+  if (c.outdoor !== undefined && (!c.outdoor || typeof c.outdoor.level !== "string" || typeof c.outdoor.average !== "string"))
+    throw new Error("home-glass-card: `outdoor` needs `level` (the level sensor) and `average` (the 30-minute average)");
   return c;
 }
 function watched(config) {
@@ -157,7 +159,8 @@ function watched(config) {
     ...config.lights?.entities ?? [],
     ...(config.system ?? []).map((w) => w.entity),
     ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e) => !!e),
-    ...(config.windows?.items ?? []).flatMap((w) => [w.entity, w.log].filter((e) => !!e))
+    ...(config.windows?.items ?? []).flatMap((w) => [w.entity, w.log].filter((e) => !!e)),
+    ...[config.outdoor?.level, config.outdoor?.average, config.outdoor?.latest, config.outdoor?.log].filter((e) => !!e)
   ];
 }
 function actionsOf(config) {
@@ -533,8 +536,19 @@ function statusPanel(v, statusGo) {
     }
     if (hidden)
       body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${hidden} more</span><span class="pk">on the Air screen</span></button>`;
-    return `<div class="panel full ${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>`;
-  }).join("");
+    return { sev, html: `<div class="panel full ${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>` };
+  });
+}
+function panels(v, statusGo, outdoor) {
+  const indoor = statusPanel(v, statusGo);
+  if (!outdoor?.html)
+    return indoor.map((p) => p.html).join("");
+  const rank = { warning: 0, caution: 1, offline: 2, ok: 3 };
+  const mine = outdoor.level === "missing" ? 9 : rank[outdoor.level];
+  const at = indoor.findIndex((p) => rank[p.sev] > mine);
+  const parts = indoor.map((p) => p.html);
+  parts.splice(at < 0 ? parts.length : at, 0, outdoor.html);
+  return parts.join("");
 }
 function systemPanel(v) {
   return ["warning", "caution"].filter((sev) => v.system.some((p) => p.severity === sev)).map((sev) => {
@@ -556,10 +570,14 @@ function problemRow(p, sameWhere) {
   const line = p.change ? `<span class="pc">${esc(changeLine(p.change))}</span>` : "";
   return `<button class="pr" data-go="${p.path ? "path:" + p.path : ""}" aria-label="${esc(rowLabel(p))}"><span class="pw">${sameWhere ? "" : esc(p.where)}</span><span class="pk">${chem(p.what)}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span>${line}</button>`;
 }
-function renderSheet(v, statusGo = "") {
+function renderSheet(v, statusGo = "", outdoor = []) {
   let body = "";
   let lastSec;
-  for (const p of v.problems) {
+  const rank = { warning: 0, caution: 1, offline: 2, ok: 3 };
+  const all = [...v.problems, ...outdoor].map((p, i) => ({ p, i })).sort((a, b) => rank[a.p.severity] - rank[b.p.severity] || a.i - b.i).map((x) => x.p);
+  for (const p of all) {
+    if (p.severity === "ok")
+      continue;
     if (p.severity !== lastSec) {
       body += `<h3 class="shs ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</h3>`;
       lastSec = p.severity;
@@ -581,7 +599,7 @@ function roomsBlock(v) {
   }).join("")}</div>`;
 }
 var tile = (go, ic, name, state, label, cls = "") => `<button class="tile ${cls}" data-go="${go}" aria-label="${esc(label)}">${icon(ic)}<span class="tx"><span class="tn">${esc(name)}</span><span class="ts">${state}</span></span></button>`;
-function renderHome(v, config, activity = "", windows) {
+function renderHome(v, config, activity = "", windows, outdoor) {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
   let tiles = windows?.open ? windows.html : "";
   if (v.lights) {
@@ -601,7 +619,7 @@ function renderHome(v, config, activity = "", windows) {
     const grid = w.details.length ? `<span class="wg">${w.details.map((d) => `<span class="wd"><span class="wl">${esc(d.label)}</span><span class="wv">${esc(d.value)}</span></span>`).join("")}</span>` : "";
     tiles += `<button class="tile wx full" data-go="more-info:${config.weather}" aria-label="${esc(label)}"><span class="wh">${icon("mdi:weather-partly-cloudy")}<span class="tx"><span class="tn">Weather</span><span class="ts">${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}</span></span></span>${grid}</button>`;
   }
-  return `<div class="home">${statusPanel(v, statusGo)}${systemPanel(v)}${roomsBlock(v)}${tiles}</div>`;
+  return `<div class="home">${panels(v, statusGo, outdoor)}${systemPanel(v)}${roomsBlock(v)}${tiles}</div>`;
 }
 
 // src/nav.ts
@@ -685,6 +703,375 @@ function releaseTabs(el) {
   });
 }
 
+// src/windows.ts
+var sec = (x) => typeof x === "number" ? x * 1000 : undefined;
+function parseWinRows(rows) {
+  const out = [];
+  let before;
+  for (const r of rows) {
+    if (r.s === before)
+      continue;
+    before = r.s;
+    let v;
+    try {
+      v = JSON.parse(r.s);
+    } catch {
+      continue;
+    }
+    if (v.t !== "win" || v.to !== "open" && v.to !== "closed")
+      continue;
+    const str = (k) => typeof v[k] === "string" ? v[k] : "";
+    out.push({ to: v.to, how: str("how") || "now", by: str("by"), who: str("who"), name: str("name"), nb: sec(v.nb), of: sec(v.of), at: sec(v.at) ?? (r.lc ?? r.lu ?? 0) * 1000, atS: typeof v.at === "number" ? v.at : undefined, raw: r.s });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+var same = (a, b) => a !== undefined && Math.abs(a - b) < 1;
+function standing(rows) {
+  const undone = new Set;
+  for (const u of rows) {
+    if (u.how !== "undo")
+      continue;
+    const r = rows.find((x) => x !== u && x.how !== "undo" && same(u.of, x.at));
+    if (r)
+      undone.add(r);
+  }
+  return rows.filter((r) => r.how !== "undo" && !undone.has(r));
+}
+var rowsWritten = (fix) => fix === "closed_now" ? 2 : 1;
+var CLOCK_MARGIN = 30000;
+var rowsBefore = (rows) => rows.map((r) => r.raw);
+function undoTargets(rows, since, want, before) {
+  const had = new Set(before);
+  const mine = standing(rows).filter((r) => !had.has(r.raw) && r.at >= since - CLOCK_MARGIN).reverse().slice(0, want);
+  if (mine.length < want || mine.some((r) => r.atS === undefined))
+    return;
+  return mine.map((r) => r.atS);
+}
+function whoText(r, me = "") {
+  if (r.by === "apple_home")
+    return "Apple Home";
+  if (r.by === "user")
+    return r.who && me && r.who === me ? "You in Home Assistant" : r.who ? `${r.who} in Home Assistant` : "Home Assistant";
+  if (r.by === "automation")
+    return r.name ? `Automation: ${r.name}` : "An automation";
+  if (r.by === "script")
+    return r.name ? `Script: ${r.name}` : "A script";
+  if (r.by === "contact")
+    return "Contact sensor";
+  return "Home Assistant";
+}
+function when(ms, now) {
+  const d = new Date(ms), n = new Date(now);
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(n) - day(d)) / 86400000);
+  if (diff === 0)
+    return clock(ms);
+  if (diff === 1)
+    return `yesterday ${clock(ms)}`;
+  return `${d.toLocaleDateString([], { weekday: "short" })} ${clock(ms)}`;
+}
+function windowState(cfg, helper, rows, now, me = "") {
+  const st = standing(rows);
+  const last = st[st.length - 1];
+  const state = helper === "on" ? "open" : helper === "off" ? "closed" : "unknown";
+  const k = st.length - 1;
+  const lastOpen = [...st].reverse().find((r) => r.to === "open");
+  const s = { cfg, state, exact: true, line: "", last };
+  if (state === "open" && lastOpen && (!last || last === lastOpen || last.to === "open")) {
+    const found = lastOpen.how === "found";
+    s.since = found && lastOpen.of !== undefined ? lastOpen.of : lastOpen.at;
+    s.exact = !found;
+    s.line = !found ? `Opened ${when(lastOpen.at, now)} · ${whoText(lastOpen, me)}` : lastOpen.of !== undefined ? `Open since before ${when(lastOpen.of, now)} · ${whoText(lastOpen, me)}` : `Found open ${when(lastOpen.at, now)} · ${lastOpen.nb !== undefined ? `opened after ${when(lastOpen.nb, now)}, time not known` : "opening time not known"}`;
+  } else if (state === "closed" && last && last.to === "closed") {
+    const prev = [...st.slice(0, k)].reverse().find((r) => r.to === "open");
+    if (last.how === "found")
+      s.line = last.of !== undefined ? `Closed since before ${when(last.of, now)}` : `Found closed ${when(last.at, now)}, closing time not known`;
+    else if (prev) {
+      const span = last.at - (prev.how === "found" && prev.of !== undefined ? prev.of : prev.at);
+      s.line = prev.how === "found" && span < 60000 ? `Closed ${when(last.at, now)}, had been open, time not known` : `Closed ${when(last.at, now)}, after ${prev.how === "found" ? "at least " : ""}${duration(span)}`;
+    } else
+      s.line = `Closed ${when(last.at, now)}`;
+  }
+  return s;
+}
+function stateText(s, now) {
+  if (s.state === "unknown")
+    return "Not known";
+  if (s.state === "closed")
+    return "Closed";
+  if (s.since === undefined)
+    return "Open";
+  if (now - s.since >= 24 * 3600000)
+    return `Open since ${when(s.since, now)}`;
+  return `Open for ${s.exact ? "" : "at least "}${duration(now - s.since)}`;
+}
+var spokenDur = (s, now) => s.since === undefined ? "" : now - s.since >= 24 * 3600000 ? ` since ${when(s.since, now)}` : ` for ${s.exact ? "" : "at least "}${durationSpoken(now - s.since)}`;
+var short = (s, now) => s.since === undefined ? "" : now - s.since >= 24 * 3600000 ? ` since ${when(s.since, now)}` : ` for ${s.exact ? "" : "at least "}${duration(now - s.since)}`;
+var NUM = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+function tileText(states, now) {
+  const open = states.filter((s) => s.state === "open");
+  const unknown = states.filter((s) => s.state === "unknown");
+  if (states.length && unknown.length === states.length)
+    return { text: "Not known", spoken: "Windows: not known", open: false };
+  const tail = unknown.length ? ` · ${unknown.map((s) => s.cfg.name).join(", ")} not known` : "";
+  const spokenTail = unknown.length ? `. ${unknown.map((s) => s.cfg.name).join(", ")} not known` : "";
+  if (!open.length)
+    return { text: `All closed${tail}`, spoken: `Windows: all closed${spokenTail}`, open: false };
+  if (open.length > 2 && open.length === states.length) {
+    const longest = open.reduce((a, b) => (a.since ?? now) <= (b.since ?? now) ? a : b);
+    return { text: `All ${NUM[open.length] ?? open.length} open, the longest${short(longest, now)}`, spoken: `Windows: all ${NUM[open.length] ?? open.length} open, the longest${spokenDur(longest, now)}`, open: true };
+  }
+  const text = open.map((s) => `${s.cfg.name} open${short(s, now)}`).join(" · ") + tail;
+  const spoken = "Windows: " + open.map((s) => `${s.cfg.name} open${spokenDur(s, now)}`).join(", ") + spokenTail;
+  return { text, spoken, open: true };
+}
+function renderWindowsTile(t) {
+  return `<button class="tile${t.open ? " full" : ""}" data-go="sheet:windows" aria-label="${esc(t.spoken)}"><span class="ic"><ha-icon icon="${t.open ? "mdi:window-open" : "mdi:window-closed"}"></ha-icon></span><span class="tx"><span class="tn">Windows</span><span class="ts">${dots(t.text)}</span></span></button>`;
+}
+var NB = " ";
+var dots = (x) => esc(x).replace(/ · /g, `${NB}· `).replace(/(\d) (min|h|s|AM|PM)\b/g, `$1${NB}$2`);
+var voice = (s) => `${s.cfg.label ?? s.cfg.name}`;
+function switchHtml(s, ui) {
+  const busy = ui.saving?.id === s.cfg.id;
+  const part = (to, word) => {
+    const on = s.state === to;
+    const saving = busy && ui.saving.to === to;
+    return `<button class="sg${on ? " on" : ""}" data-go="win-set:${esc(s.cfg.id)}:${to}"${on ? ' aria-pressed="true"' : ' aria-pressed="false"'}${saving ? ' aria-disabled="true"' : ""}><span class="ck" aria-hidden="true">${on ? "✓" : ""}</span>${saving ? "Saving…" : word}</button>`;
+  };
+  return `<span class="seg2" role="group" aria-label="${esc(voice(s))}">${part("closed", "Closed")}${part("open", "Open")}</span>`;
+}
+function fixChoices(s) {
+  return s.state === "open" ? [
+    { fix: "found_closed", text: "It's closed", sub: "Found closed; since when not known" },
+    { fix: "already_open", text: "It was already open before the last change" }
+  ] : [
+    { fix: "found_open", text: "It's open", sub: "Found open; since when not known" },
+    { fix: "closed_now", text: "It was open, and I closed it just now" },
+    { fix: "already_closed", text: "It was already closed before the last change" }
+  ];
+}
+function renderWindowsSheet(states, ui, now) {
+  const rows = states.map((s) => {
+    const st = ui.status?.id === s.cfg.id ? ui.status : undefined;
+    const status = st ? `<span class="wsl"><span class="wst">${dots(st.text)}</span>${st.kind === "saved" && st.ofs?.length ? `<button class="wu" data-go="win-undo:${esc(s.cfg.id)}" aria-label="Undo: ${esc(st.text)}">Undo</button>` : ""}</span>` : "";
+    return `<div class="wr" data-win="${esc(s.cfg.id)}"><span class="wt"><span class="wn">${dots(s.cfg.label ?? s.cfg.name)}</span><span class="ws">${dots(stateText(s, now))}</span>${s.line ? `<span class="wlc">${dots(s.line)}</span>` : ""}</span>${switchHtml(s, ui)}${status}</div>`;
+  }).join("");
+  const under = ui.over ? ' aria-hidden="true" inert' : "";
+  return `<div class="sh wsh${ui.over ? " covered" : ""}"><div class="shh"${under}><h2 id="sh-t" tabindex="-1">Windows</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"${under}><p class="wnote">A record only: nothing moves the window. Tap when you open or close one.</p>${rows}<button class="flink" data-go="win-fix:open">Something not right? Fix the record<span aria-hidden="true"> ›</span></button></div>${ui.over ? overHtml(states, ui.over, now) : ""}</div>`;
+}
+var WIN_LIVE = '<p class="vh wlive" aria-live="polite"></p>';
+function overHtml(states, o, now) {
+  const row = (go, text, sub) => `<button class="oc" data-go="${esc(go)}"><span class="ocn">${dots(text)}</span>${sub ? `<span class="ocs">${dots(sub)}</span>` : ""}</button>`;
+  let body;
+  let back;
+  if (o.step === "pick") {
+    back = `<button class="back" data-go="win-fix:close">‹ Windows</button>`;
+    body = `<p class="slq">Which window?</p>${states.map((s) => row(`win-fix:pick:${s.cfg.id}`, s.cfg.label ?? s.cfg.name, `Recorded: ${stateText(s, now).replace(/^Open/, "open").replace(/^Closed/, "closed").replace(/^Not known/, "not known")}`)).join("")}`;
+  } else {
+    const s = states.find((x) => x.cfg.id === o.id);
+    back = `<button class="back" data-go="win-fix:back">‹ Back</button>`;
+    body = `<p class="slq"><b>${dots(s.cfg.label ?? s.cfg.name)}</b><br>Recorded ${s.state === "open" ? "open" : "closed"}. What did you find?</p>${fixChoices(s).map((c) => row(`win-fix:do:${s.cfg.id}:${c.fix}`, c.text, c.sub)).join("")}`;
+  }
+  return `<div class="ovl" data-go="win-fix:close"></div><div class="slide" role="dialog" aria-modal="true" aria-labelledby="sl-t"><div class="grab" aria-hidden="true"></div><div class="slh">${back}<h3 id="sl-t" tabindex="-1">Fix the record</h3><span aria-hidden="true"></span></div><div class="slb">${body}</div></div>`;
+}
+function fixAnnounce(s, fix) {
+  const n = s.cfg.label ?? s.cfg.name;
+  const m = {
+    found_open: ["Recorded: found open", `Recorded: ${n} found open, opening time not known`],
+    found_closed: ["Recorded: found closed", `Recorded: ${n} found closed, closing time not known`],
+    closed_now: ["Recorded: found open, closed now", `Recorded: ${n} found open and closed now`],
+    already_open: ["Recorded: already open before the last change", `Recorded: ${n} was already open before the last change`],
+    already_closed: ["Recorded: already closed before the last change", `Recorded: ${n} was already closed before the last change`]
+  };
+  const [status, announce] = m[fix] ?? ["Recorded", `Recorded: ${n}`];
+  return { status, announce };
+}
+var windowsCss = `
+  .wsh { container: wsh / inline-size; position: relative; }
+  .wsh .wnote { margin: 0; padding: 8px 0 4px; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .wsh .wr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 12px 0; border-top: 1px solid var(--divider-color); }
+  .wsh .wnote + .wr { border-top: 0; }
+  .wsh .wt { display: flex; flex-direction: column; min-width: 0; }
+  .wsh .wn { font-size: 17px; line-height: 24px; font-weight: 700; overflow-wrap: break-word; }
+  .wsh .ws { font-size: 16px; line-height: 22px; overflow-wrap: break-word; }
+  .wsh .wlc { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: break-word; }
+  .wsh .wsl { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+  .wsh .wst { font-size: 15px; line-height: 20px; font-weight: 600; }
+  .wsh .wu { width: auto; min-width: 88px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 22px; font: inherit; font-size: 15px; font-weight: 600;
+             color: var(--primary-text-color); background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); cursor: pointer; }
+  /* the state is the control: Closed | Open, the current part filled and bold with a check mark (owner decision 6) */
+  .seg2 { display: inline-grid; grid-template-columns: 1fr 1fr; justify-self: start; margin-top: 8px; border-radius: 12px;
+          box-shadow: inset 0 0 0 1px var(--secondary-text-color); width: 248px; max-width: 100%; }
+  .seg2 .sg { width: auto; min-height: 44px; padding: 0 12px; border: 0; border-radius: 12px; font: inherit; font-size: 16px; font-weight: 400; cursor: pointer;
+              color: var(--primary-text-color); background: none; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
+  .seg2 .sg.on { background: var(--primary-text-color); color: var(--card-background-color); font-weight: 700; }
+  .seg2 .sg .ck { display: inline-block; width: 1em; text-align: center; }
+  .seg2 .sg:not(.on) .ck { display: none; }
+  .seg2 .sg:focus-visible, .wsh .flink:focus-visible, .wsh .oc:focus-visible, .wsh .back:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  /* Fix the record: a small quiet link, then a card that slides in over the sheet (owner decision 8) */
+  .wsh .flink { display: block; width: auto; min-height: 44px; margin: 8px 0 4px; padding: 0; border: 0; background: none; font: inherit; font-size: 15px;
+                line-height: 20px; color: var(--secondary-text-color); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; text-align: left; }
+  .wsh .ovl { position: absolute; inset: 0; background: rgba(0,0,0,.35); z-index: 3; }
+  .wsh .slide { position: absolute; left: 0; right: 0; bottom: 0; max-height: calc(100% - 56px); z-index: 4; display: flex; flex-direction: column;
+                border-radius: 16px 16px 0 0; background: var(--card-background-color); box-shadow: 0 -2px 16px rgba(0,0,0,.25); animation: wslide .2s ease-out; }
+  @keyframes wslide { from { transform: translateY(24px); opacity: .6; } }
+  @media (prefers-reduced-motion: reduce) { .wsh .slide { animation: none; } }
+  .wsh .grab { width: 36px; height: 5px; border-radius: 3px; margin: 6px auto 0; background: var(--divider-color); }
+  .wsh .slh { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 2px 8px 6px; border-bottom: 1px solid var(--divider-color); }
+  .wsh .slh h3 { margin: 0; font-size: 17px; line-height: 24px; font-weight: 700; text-align: center; }
+  .wsh .slh h3:focus { outline: none; }
+  .wsh .back { justify-self: start; width: auto; min-height: 44px; padding: 0 10px; border: 0; background: none; font: inherit; font-size: 16px; font-weight: 600;
+               color: var(--primary-text-color); cursor: pointer; white-space: nowrap; }
+  .wsh .slb { overflow-y: auto; padding: 8px 16px 16px; display: grid; gap: 8px; align-content: start; }
+  .wsh .slq { margin: 0 0 4px; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .wsh .slq b { color: var(--primary-text-color); font-size: 16px; line-height: 22px; }
+  .wsh .oc { display: grid; width: 100%; min-height: 44px; padding: 10px 14px; border: 0; border-radius: 12px; text-align: left; font: inherit; cursor: pointer;
+             color: var(--primary-text-color); background: rgba(var(--rgb-primary-text-color, 95,99,104), .08); }
+  .wsh .ocn { font-size: 16px; line-height: 22px; font-weight: 600; }
+  .wsh .ocs { font-size: 14px; line-height: 20px; }
+  /* large text (a narrow sheet in CSS px): the switch's parts stack, each full width */
+  @container wsh (max-width: 300px) {
+    .seg2 { width: 100%; grid-template-columns: 1fr; }
+    .wsh .shh { flex-wrap: wrap; }
+  }
+`;
+
+// src/outdoor.ts
+var WORDS2 = {
+  caution: { word: "Caution", what: "PM2.5 above the WHO guideline", limit: 15 },
+  warning: { word: "Warning", what: "PM2.5 above the EU daily limit", limit: 25 }
+};
+var UNIT = "µg/m³";
+var SPOKEN_UNIT = "micrograms per cubic metre";
+var r0 = (x) => String(Math.round(x));
+var NB2 = " ";
+var nb = (html) => html.replace(/ · /g, `${NB2}· `).replace(/(\d) (AM|PM|min|h)\b/g, `$1${NB2}$2`);
+var sayOut = (t) => t.replace(/PM2\.5/g, "PM 2.5").replace(/30-min\b/g, "30-minute").replace(/\b1 min\b/g, "1 minute").replace(/(\d) min\b/g, "$1 minutes").replace(/\b1 h\b/g, "1 hour").replace(/(\d) h\b/g, "$1 hours");
+var num = (x) => typeof x === "number" && Number.isFinite(x) ? x : typeof x === "string" && x.trim() !== "" && Number.isFinite(+x) ? +x : undefined;
+function levelSince(rows, level) {
+  const at = level === "warning" ? ["warning"] : ["caution", "warning"];
+  let since;
+  for (const r of rows) {
+    let e;
+    try {
+      e = JSON.parse(r.s);
+    } catch {
+      continue;
+    }
+    if (e?.t !== "lvl" || typeof e.to !== "string")
+      continue;
+    const t = typeof e.at === "number" ? e.at * 1000 : (r.lc ?? r.lu ?? 0) * 1000;
+    if (at.includes(e.to))
+      since ??= t;
+    else
+      since = undefined;
+  }
+  return since;
+}
+function missingSince(rows) {
+  let last;
+  for (const r of rows) {
+    let e;
+    try {
+      e = JSON.parse(r.s);
+    } catch {
+      continue;
+    }
+    if (e?.t !== "lvl" || typeof e.to !== "string")
+      continue;
+    last = e.to === "missing" && typeof e.last === "number" ? e.last * 1000 : undefined;
+  }
+  return last;
+}
+function outdoorView(config, states, log, windows) {
+  const c = config.outdoor;
+  if (!c)
+    return;
+  const lv = states[c.level];
+  const level = lv?.state;
+  if (level !== "caution" && level !== "warning" && level !== "missing")
+    return;
+  const pm = config.rooms.map((r) => ({ where: r.name, value: num(r.pm25 ? states[r.pm25]?.state : undefined) })).filter((x) => x.value !== undefined).sort((x, y) => y.value - x.value);
+  const top = pm[0];
+  return {
+    name: c.name ?? "Outside air",
+    level,
+    avg: level === "missing" ? undefined : num(states[c.average]?.state),
+    latest: level === "missing" || !c.latest ? undefined : num(states[c.latest]?.state),
+    since: level === "missing" ? undefined : levelSince(log, level),
+    last: level === "missing" ? missingSince(log) : undefined,
+    inside: top && top.value < 15 ? top : undefined,
+    windows,
+    source: c.source
+  };
+}
+function winRow(s, now) {
+  const name = s.cfg.name;
+  if (s.state === "unknown")
+    return `<button class="pr" data-go="sheet:windows" aria-label="${esc(`${name} window, record not known. Opens the window buttons`)}"><span class="pw">${esc(name)}</span><span class="pk">Window record not known</span><span class="pv"></span></button>`;
+  const st = stateText(s, now);
+  const how = s.last?.how === "found" && s.last.to === "open" ? `found open ${clock(s.last.at)}` : s.since !== undefined ? `opened ${clock(s.since)}` : "";
+  const line = [st, how].filter(Boolean).join(" · ");
+  const label = sayOut(`${name} window, recorded ${st.charAt(0).toLowerCase() + st.slice(1)}${how ? `, ${how}` : ""}. Opens the window buttons`);
+  return `<button class="pr" data-go="sheet:windows" aria-label="${esc(label)}"><span class="pw">${esc(name)}</span><span class="pk">Window recorded open</span><span class="pv"></span><span class="pc">${nb(esc(line))}</span></button>`;
+}
+function outsideLine(o, limit, word) {
+  const since = o.since === undefined ? "" : o.avg !== undefined && o.avg < limit ? `at ${word} since ${clock(o.since)}` : `average above ${limit} since ${clock(o.since)}`;
+  return [o.latest !== undefined ? `latest ${r0(o.latest)}` : "", since].filter(Boolean).join(" · ");
+}
+function outdoorPanel(o, now) {
+  const open = (o.windows ?? []).filter((s) => s.state === "open" || s.state === "unknown");
+  const winHtml = o.windows === undefined ? "" : open.length ? open.map((s) => winRow(s, now)).join("") : `<button class="pr" data-go="sheet:windows" aria-label="Windows, all recorded closed. Opens the window buttons"><span class="pw">Windows</span><span class="pk">All recorded closed</span><span class="pv"></span></button>`;
+  if (o.level === "missing") {
+    const since = o.last !== undefined ? ` since ${clock(o.last)}` : "";
+    const head = `<div class="ph" role="heading" aria-level="2" aria-label="${esc(`Outdoor reading missing${since}: ${o.name}.`)}"><span class="ic"><ha-icon icon="mdi:wifi-off"></ha-icon></span><span class="tx grow"><span class="tn">${esc(o.name)}</span><span class="ts say"><span class="strong">Outdoor reading missing</span>${nb(esc(since))}</span></span></div>`;
+    return `<div class="panel full offline out">${head}${winHtml ? `<div class="pt">${winHtml}</div>` : ""}</div>`;
+  }
+  const w = WORDS2[o.level];
+  const avg = o.avg !== undefined ? r0(o.avg) : "";
+  const winSpoken = o.windows === undefined ? "" : open.length ? open.map((s) => `${s.cfg.name} window ${s.state === "unknown" ? "record not known" : "recorded open"}`).join(". ") + "." : "Windows all recorded closed.";
+  const headSpoken = sayOut(`${w.word}: ${o.name}. ${w.what}${avg ? `, 30-minute average ${avg} ${SPOKEN_UNIT}` : ""}.${winSpoken ? ` ${winSpoken}` : ""} Show limits and sources.`);
+  const ic = o.level === "warning" ? "mdi:alert" : "mdi:alert-circle-outline";
+  const head = `<button class="ph" data-go="sheet:limits" aria-haspopup="dialog" aria-label="${esc(headSpoken)}"><span class="ic ${o.level}"><ha-icon icon="${ic}"></ha-icon></span><span class="tx grow ohd"><span class="tn">${esc(o.name)}</span><span class="hint ohint">Limits ›</span><span class="ts say"><span class="strong">${w.word}:</span> ${chem(w.what)}</span></span></button>`;
+  const sub = outsideLine(o, w.limit, w.word);
+  const outSpoken = sayOut(`${w.word}: Outside, PM2.5 30-minute average ${avg || "not known"}${sub ? `, ${sub.replace(/ · /g, ", ")}` : ""}`);
+  const outside = `<div class="pr" role="text" aria-label="${esc(outSpoken)}"><span class="pw">Outside</span><span class="pk">${chem("PM2.5, 30-min average")}</span><span class="pv">${esc(avg || "–")}${avg ? `<small>${UNIT}</small>` : ""}</span>${sub ? `<span class="pc">${nb(esc(sub))}</span>` : ""}</div>`;
+  const inside = o.inside ? `<div class="pr" role="text" aria-label="${esc(`Inside, PM 2.5 within limits, ${r0(o.inside.value)} ${SPOKEN_UNIT}, highest ${o.inside.where}`)}"><span class="pw">Inside</span><span class="pk">${chem("PM2.5 within limits")}</span><span class="pv">${r0(o.inside.value)}<small>${UNIT}</small></span><span class="pc">highest: ${esc(o.inside.where)}</span></div>` : "";
+  return `<div class="panel full ${o.level} out">${head}<div class="pt">${outside}${winHtml}${inside}</div></div>`;
+}
+var SRC_WHO = "https://www.who.int/publications/i/item/9789240034228";
+var SRC_EU = "https://eur-lex.europa.eu/eli/dir/2024/2881/oj";
+function outdoorProblem(o) {
+  if (o.level === "missing")
+    return;
+  const note = [o.level === "warning" ? "Directive 2024/2881, from 2030" : "", "applied here to a 30-minute average", o.source ? `reading: ${o.source}` : ""].filter(Boolean).join("; ");
+  return {
+    severity: o.level,
+    where: "Outside",
+    what: "PM2.5, 30-min average",
+    value: o.avg !== undefined ? r0(o.avg) : "–",
+    unit: o.avg !== undefined ? UNIT : "",
+    limit: o.level === "warning" ? { text: "Limit 25 µg/m³", source: "EU daily limit", url: SRC_EU, note } : { text: "Limit 15 µg/m³", source: "WHO 24-hour guideline", url: SRC_WHO, note }
+  };
+}
+var outdoorCss = `
+  .panel.out { container: outp / inline-size; }
+  .out .ohd { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
+  .out .ohd .tn { grid-column: 1; grid-row: 1; white-space: normal; }
+  .out .ohint { grid-column: 2; grid-row: 1; font-size: 14px; line-height: 20px; white-space: nowrap; }
+  .out .ohd .ts { grid-column: 1 / -1; grid-row: 2; }
+  .out .tx.grow > .tn { white-space: normal; }
+  @container outp (max-width: 300px) {
+    .out .ohint { grid-column: 1 / -1; grid-row: 3; }
+    .out .pt { display: block; }
+    .out .pr { display: grid; grid-template-columns: minmax(0, 1fr); padding: 6px 0; }
+    .out .pr + .pr { border-top: 1px solid var(--divider-color); }
+    .out .pw, .out .pk, .out .pv { white-space: normal; overflow-wrap: anywhere; }
+    .out .pv:empty { display: none; }
+    .out .pc { grid-column: 1; width: auto; min-width: 0; }
+  }
+`;
+
 // src/history.ts
 var BLIP_MS = 60000;
 var RESTORE_MS = 15 * 60000;
@@ -756,7 +1143,9 @@ function parseEntries(rows, source, opts = {}) {
     else if (v.t === "conf" && level("to"))
       out.push({ kind: "conf", time, to: level("to"), d: v, source, raw });
     else if (v.t === "nudge")
-      out.push({ kind: "nudge", time, why: str("why"), min: typeof v.min === "number" ? v.min : undefined, since: typeof v.since === "number" ? v.since * 1000 : undefined, source, raw });
+      out.push({ kind: "nudge", time, why: str("why"), min: typeof v.min === "number" ? v.min : undefined, since: typeof v.since === "number" ? v.since * 1000 : undefined, avg: typeof v.avg === "number" ? v.avg : undefined, source, raw });
+    else if (v.t === "lvl" && str("to"))
+      out.push({ kind: "lvl", time, from: str("from"), to: str("to"), avg: typeof v.avg === "number" ? v.avg : undefined, last: typeof v.last === "number" ? v.last * 1000 : undefined, source, raw });
     else if (v.t === "win" && (v.to === "open" || v.to === "closed")) {
       const ms = (k) => typeof v[k] === "number" ? v[k] * 1000 : undefined;
       out.push({ kind: "win", time, to: v.to, how: str("how") || "now", by: str("by"), who: str("who"), name: str("name"), nb: ms("nb"), of: ms("of"), at: ms("at") ?? time, source, raw });
@@ -855,6 +1244,9 @@ function pairEntries(entries, now, windowMs = 360000) {
     if (e.kind === "obs")
       items.push({ kind: "obs", entry: e });
   items.push(...winItems(entries));
+  for (const e of entries)
+    if (e.kind === "lvl")
+      items.push({ kind: "lvl", entry: e });
   for (const e of entries)
     if (e.kind === "nudge") {
       const o = e.since === undefined ? undefined : entries.find((w) => w.kind === "win" && w.source === e.source && w.to === "open" && (Math.abs(w.at - e.since) < 1 || w.of !== undefined && Math.abs(w.of - e.since) < 1));
@@ -1031,7 +1423,7 @@ function heldText(d) {
   return "";
 }
 var BY = { pm25_auto: "Purifier speed", air_control: "Air control", watchdog: "Air control watchdog" };
-var num = (x) => typeof x === "number" ? Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10) : "";
+var num2 = (x) => typeof x === "number" ? Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10) : "";
 function askText(e) {
   const d = e.d ?? {};
   if (e.req === "notify")
@@ -1055,7 +1447,7 @@ function reasonText(e) {
   if (WHY[e.why])
     return WHY[e.why];
   if (typeof d.pm === "number") {
-    const head = d.avg === "1h" ? `PM2.5 1-hour mean ${num(d.pm)} µg/m³` : `PM2.5 ${num(d.pm)} µg/m³`;
+    const head = d.avg === "1h" ? `PM2.5 1-hour mean ${num2(d.pm)} µg/m³` : `PM2.5 ${num2(d.pm)} µg/m³`;
     if (typeof d.lim !== "number")
       return head;
     const ref = typeof d.ref === "string" ? `${REF[d.ref] ?? d.ref} ` : "";
@@ -1111,8 +1503,13 @@ function cmdWas(e, c) {
 var obsWhat = (o) => o.dir === "down" ? backDown(readingLabel(o.what)) : rose(readingLabel(o.what));
 var obsDetail = (o) => o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
 function describe(i) {
+  if (i.kind === "lvl") {
+    const e = i.entry;
+    const what = e.to === "caution" ? "Caution: PM2.5 above the WHO guideline" : e.to === "warning" ? "Warning: PM2.5 above the EU daily limit" : e.to === "missing" ? `Outdoor reading missing${e.last !== undefined ? ` since ${clock(e.last)}` : ""}` : "Back within limits";
+    return { tone: "normal", flag: "", what, cause: { kind: "other", label: "", text: e.avg !== undefined && e.to !== "missing" ? `30-min average ${Math.round(e.avg)}` : "" }, by: "", note: "", time: e.time, source: e.source };
+  }
   if (i.kind === "nudge") {
-    const why = { smoky: "Smoky outside", cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
+    const why = { smoky: `Outdoor PM2.5 above the EU daily limit${i.entry.avg !== undefined ? ` · 30-min average ${Math.round(i.entry.avg)}` : ""}`, cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
     const e = i.entry;
     const open = e.since !== undefined ? ` ${i.found ? "at least " : ""}${duration(e.time - e.since)}` : e.min ? ` ${duration(e.min * 60000)} or more` : "";
     return { tone: "normal", flag: "", what: `Reminder sent: Window open${open}`, cause: { kind: "other", label: "", text: why[e.why] ?? "" }, by: "", note: "", time: e.time, source: e.source };
@@ -1363,7 +1760,7 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
 }
 var itemKey = (i) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
 function tierOf(i, m, r = describe(i)) {
-  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || r.tone === "unconfirmed")
+  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || i.kind === "lvl" || r.tone === "unconfirmed")
     return "quiet";
   if (r.level || r.tone === "alert" || r.tone === "waiting")
     return "prominent";
@@ -1472,6 +1869,13 @@ var segs = (place, detail) => {
 function renderRow(i, m, withRoom = true) {
   if (i.kind === "win" || i.kind === "nudge")
     return renderWinRow(i, m, withRoom);
+  if (i.kind === "lvl") {
+    const r = describe(i);
+    const sub = segs(withRoom ? m.room : "", r.cause.text);
+    const lead = r.what.match(/^(Caution|Warning): (.*)$/);
+    const spoken = sayOut((lead ? [`${lead[1]}: ${m.room}`, lead[2], r.cause.text, clock(r.time)] : [m.room, r.what, r.cause.text, clock(r.time)]).filter(Boolean).join(". "));
+    return `<li class="ev quiet win"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(r.what)}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
+  }
   const r = describe(i);
   const place = placeOf(metaFor(i, m), withRoom);
   const b = [r.by, r.note].filter(Boolean).join(" · ");
@@ -1497,7 +1901,7 @@ function renderWinRow(i, m, withRoom) {
   const r = describe(i);
   const what = r.what.replace(/\bWindow\b/, m.device || "Window");
   const sub = segs(withRoom ? m.room : "", r.cause.text);
-  const spoken = [`Window, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", ");
+  const spoken = sayOut([`Window, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", "));
   return `<li class="ev quiet win"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(what)}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
 }
 function dayHeading(ms, now) {
@@ -1564,6 +1968,8 @@ function wasNotes(c, now, named) {
 }
 function eventRecords(i, windowMs = 360000, now = Date.now()) {
   const ask = (e) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  if (i.kind === "lvl")
+    return [{ t: i.entry.time, kind: "Outdoor level", text: describe(i).what, note: describe(i).cause.text || undefined }];
   if (i.kind === "nudge")
     return [{ t: i.entry.time, kind: "Reminder sent", text: describe(i).what.replace(/^Reminder sent: /, ""), note: describe(i).cause.text || undefined }];
   if (i.kind === "win") {
@@ -1680,7 +2086,7 @@ function gap(ms) {
     return `${Math.round(ms / 1000)} s`;
   return duration(ms);
 }
-var short = (state) => {
+var short2 = (state) => {
   const a = parseActivity(state);
   if (!a)
     return state;
@@ -1918,7 +2324,7 @@ function stepsOf(s, { itemOf, repeatOf }, P, echo, person, now) {
       } else if (e.to === "Offline" || e.to === "Off") {
         steps.push({ t: e.time, kind: "device", name: "Purifier", what: e.to === "Off" ? "Turned off" : "Went offline", notes: [cause].filter(Boolean), records: [{ e, label: "Purifier" }] });
       } else if (echo(e)) {
-        steps.push({ t: e.time, kind: "report", name: "", quiet: true, what: `Home Assistant showed ${short(e.to)}`, notes: ["Its own display, not a report from the purifier"], records: [{ e, label: "Home Assistant's display" }] });
+        steps.push({ t: e.time, kind: "report", name: "", quiet: true, what: `Home Assistant showed ${short2(e.to)}`, notes: ["Its own display, not a report from the purifier"], records: [{ e, label: "Home Assistant's display" }] });
       } else if (causeOf(e).kind === "auto") {
         steps.push({ t: e.time, kind: "auto", name: "", quiet: true, what: e.to, notes: ["Winix Auto"], spoken: `${clockS2(e.time)}. Purifier reported: ${say(e.to)}. Winix Auto.`, records: [{ e, label: "Purifier reported (Winix Auto)" }] });
       } else {
@@ -2046,7 +2452,7 @@ function cmdSteps(e, item, rep, prior, P, used, echo, now) {
     const ms = typeof d.ms === "number" ? d.ms : 0;
     const reqs = `${req} ${req === 1 ? "request" : "requests"}`;
     const secs = (x) => x < 1e4 ? `${Math.round(x / 100) / 10} s` : gap(x);
-    const got = typeof d.got === "string" && d.got ? short(cap1(d.got.split("/").pop() ?? "")) : "";
+    const got = typeof d.got === "string" && d.got ? short2(cap1(d.got.split("/").pop() ?? "")) : "";
     const rec = [{ e: trc, label: "Winix's servers" }];
     if (d.none === 1 || req === 0)
       out.push({ t: trc.time, kind: "servers", name: "Winix's servers", what: "No record within 7 min", notes: ["Air control found no trace of this command"], records: rec });
@@ -2064,7 +2470,7 @@ function cmdSteps(e, item, rep, prior, P, used, echo, now) {
   const echoes = seen.filter((c) => echo(c));
   for (const c of echoes) {
     used.add(c);
-    cmd.records.push({ e: c, label: `Home Assistant showed ${short(c.to)}` });
+    cmd.records.push({ e: c, label: `Home Assistant showed ${short2(c.to)}` });
   }
   if (echoes.length)
     cmd.notes.push(`Home Assistant showed ${ask} at once`);
@@ -2083,9 +2489,9 @@ function cmdSteps(e, item, rep, prior, P, used, echo, now) {
         t: c.time,
         kind: "report",
         name: "Purifier reported",
-        what: `Not applied: ${ask}, reported ${short(c.to)}`,
+        what: `Not applied: ${ask}, reported ${short2(c.to)}`,
         notes: [[after, cause].filter(Boolean).join(" · ")],
-        spoken: `${clockS2(c.time)}. Not applied: ${ask}. The purifier reported ${short(c.to)}, ${say(after)}${cause ? `, ${cause}` : ""}.`,
+        spoken: `${clockS2(c.time)}. Not applied: ${ask}. The purifier reported ${short2(c.to)}, ${say(after)}${cause ? `, ${cause}` : ""}.`,
         records: [{ e: c, label: "Purifier reported" }]
       });
     } else
@@ -2162,7 +2568,7 @@ function storySummary(s, items, now) {
   if (s.ended === "auto")
     return `Ended after ${len}${body ? `: ${body}` : ""}`;
   const last = [...s.members].reverse().find((e) => e.kind === "chg");
-  const state = last ? isAutoState(last.to) ? "purifier in Auto" : parseActivity(last.to) ? `purifier on ${short(last.to)}` : `purifier ${lower(last.to)}` : "";
+  const state = last ? isAutoState(last.to) ? "purifier in Auto" : parseActivity(last.to) ? `purifier on ${short2(last.to)}` : `purifier ${lower(last.to)}` : "";
   return `Still going after ${len}${body || state ? `: ${[body, state].filter(Boolean).join(", ")}` : ""}`;
 }
 var storyCss = `
@@ -2216,8 +2622,8 @@ var storyCss = `
     .story .shh { border-bottom: 1px solid var(--divider-color); flex-wrap: wrap; }
   }
 `;
-var NB = " ";
-var dots = (x) => esc(x).replace(/ · /g, `${NB}· `).replace(/\b(WHO|EU|UBA) (\d)/g, `$1${NB}$2`).replace(/(\d) (µg\/m³|s\b|min\b|h\b|AM\b|PM\b)/g, `$1${NB}$2`).replace(/\b(usual|at) (\d|once)/g, `$1${NB}$2`).replace(/(\d{1,2}:\d{2}–\d{1,2}:\d{2}(?:\u00a0[AP]M)?)/g, `<span class="nb">$1</span>`);
+var NB3 = " ";
+var dots2 = (x) => esc(x).replace(/ · /g, `${NB3}· `).replace(/\b(WHO|EU|UBA) (\d)/g, `$1${NB3}$2`).replace(/(\d) (µg\/m³|s\b|min\b|h\b|AM\b|PM\b)/g, `$1${NB3}$2`).replace(/\b(usual|at) (\d|once)/g, `$1${NB3}$2`).replace(/(\d{1,2}:\d{2}–\d{1,2}:\d{2}(?:\u00a0[AP]M)?)/g, `<span class="nb">$1</span>`);
 var FOLD_MIN = 3;
 function renderStorySheet(s, i, items, now, days = 10) {
   const r = describe(i);
@@ -2243,13 +2649,13 @@ function renderStorySheet(s, i, items, now, days = 10) {
   const li = (st, k) => {
     const quiet = st.quiet ? "q" : "";
     const isHere = k === here;
-    const head = st.name ? `<span class="rk">${dots(st.name)}${isHere ? `<span>${NB}· This row</span>` : ""}</span>` : isHere ? `<span class="rk">This row</span>` : "";
+    const head = st.name ? `<span class="rk">${dots2(st.name)}${isHere ? `<span>${NB3}· This row</span>` : ""}</span>` : isHere ? `<span class="rk">This row</span>` : "";
     const lead = /^(Not applied|Not confirmed|Not sent|Slow|Failed|Waiting):/.test(st.what);
     const said = st.spoken ?? `${clockS2(st.t)}. ${say(!st.name ? st.what : lead ? `${st.what}. ${st.name}` : `${st.name}: ${st.what}`)}.${st.notes.map((n) => ` ${say(n)}.`).join("")}`;
     const spoken = isHere ? said.replace(/^[^.]*\. /, `${clockS2(st.t)}, this row. `) : said;
     const cls = [quiet, isHere ? "here" : ""].filter(Boolean).join(" ");
     const f = fold[k] >= 0 ? ` data-fold="${fold[k]}" hidden` : "";
-    return `<li${cls ? ` class="${cls}"` : ""}${isHere ? ' aria-current="step"' : ""}${f}><span class="vh">${esc(spoken)}</span><span class="rt" aria-hidden="true">${esc(clockS2(st.t))}</span><span class="rb" aria-hidden="true">${head}<span class="rx">${dots(st.what)}</span>${st.notes.map((n) => `<span class="rn">${dots(n)}</span>`).join("")}</span></li>`;
+    return `<li${cls ? ` class="${cls}"` : ""}${isHere ? ' aria-current="step"' : ""}${f}><span class="vh">${esc(spoken)}</span><span class="rt" aria-hidden="true">${esc(clockS2(st.t))}</span><span class="rb" aria-hidden="true">${head}<span class="rx">${dots2(st.what)}</span>${st.notes.map((n) => `<span class="rn">${dots2(n)}</span>`).join("")}</span></li>`;
   };
   let html = "";
   for (let k = 0;k < steps.length; k++) {
@@ -2258,13 +2664,13 @@ function renderStorySheet(s, i, items, now, days = 10) {
       const last = steps.findLastIndex((_, x) => fold[x] === gid);
       const n = last - k + 1;
       const text = `${n} changes by Winix Auto, ${clockRange(steps[k].t, steps[last].t)}`;
-      html += `<li class="q fold"><span class="rt">${esc(clockS2(steps[k].t))}</span><span class="rb"><span class="rx">${dots(text)}</span><button class="more" data-go="fold:${gid}" data-n="${n}">Show all ${n}</button></span></li>`;
+      html += `<li class="q fold"><span class="rt">${esc(clockS2(steps[k].t))}</span><span class="rb"><span class="rx">${dots2(text)}</span><button class="more" data-go="fold:${gid}" data-n="${n}">Show all ${n}</button></span></li>`;
     }
     html += li(steps[k], k);
   }
-  const top = `<div class="stm"><p class="shsub">${dots(place)}</p><p class="shwas"><span aria-hidden="true">${dots(summary)}</span><span class="vh">${esc(say(summary))}</span></p></div>`;
+  const top = `<div class="stm"><p class="shsub">${dots2(place)}</p><p class="shwas"><span aria-hidden="true">${dots2(summary)}</span><span class="vh">${esc(say(summary))}</span></p></div>`;
   const lines = (s.cut ? `<p class="stn">Earlier steps are older than ${days} days.</p>` : "") + (!s.mixed ? `<p class="stn">Linked by time, not by record.</p>` : "") + (s.windowGap ? `<p class="stn">A window may have been open during this: it wasn't recorded.</p>` : "");
-  return `<div class="sh story"><div class="shh"><h2 id="sh-t" tabindex="-1">${dots(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${top}${lines}<ol class="st" aria-label="Steps">${html}</ol>${details(s)}</div></div>`;
+  return `<div class="sh story"><div class="shh"><h2 id="sh-t" tabindex="-1">${dots2(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${top}${lines}<ol class="st" aria-label="Steps">${html}</ol>${details(s)}</div></div>`;
 }
 function details(s) {
   const v = s.versions;
@@ -2279,9 +2685,9 @@ function details(s) {
       fields = e.raw ?? "";
     }
     const spoken = `${label}, ${clockMs(e.time)}. ${idText}. Record: ${fields}.`;
-    return `<div class="raw"><span class="vh">${esc(spoken)}</span><span class="rh" aria-hidden="true">${dots(`${clockMs(e.time)} · ${label}`)}</span><span class="ri" aria-hidden="true">${dots(idText)}</span><code class="rj" aria-hidden="true">${esc(e.raw ?? "").replace(/,/g, ",<wbr>")}</code></div>`;
+    return `<div class="raw"><span class="vh">${esc(spoken)}</span><span class="rh" aria-hidden="true">${dots2(`${clockMs(e.time)} · ${label}`)}</span><span class="ri" aria-hidden="true">${dots2(idText)}</span><code class="rj" aria-hidden="true">${esc(e.raw ?? "").replace(/,/g, ",<wbr>")}</code></div>`;
   }));
-  return `<button class="dt" data-go="details:" aria-expanded="false" aria-controls="st-dt"><span>Details</span><ha-icon icon="mdi:chevron-down"></ha-icon></button><div class="dts" id="st-dt" hidden><p class="ver"><span class="vk">Versions</span>${ver.map((x) => `<span class="vv">${dots(x)}</span>`).join("")}</p>${rows.join("")}</div>`;
+  return `<button class="dt" data-go="details:" aria-expanded="false" aria-controls="st-dt"><span>Details</span><ha-icon icon="mdi:chevron-down"></ha-icon></button><div class="dts" id="st-dt" hidden><p class="ver"><span class="vk">Versions</span>${ver.map((x) => `<span class="vv">${dots2(x)}</span>`).join("")}</p>${rows.join("")}</div>`;
 }
 
 // src/activity.ts
@@ -2386,239 +2792,6 @@ function renderResults(all, now, f, rooms, metaOf, days = 10) {
   }
   return res + renderRows(items, now, metaOf, "Activity", !f.room);
 }
-
-// src/windows.ts
-var sec = (x) => typeof x === "number" ? x * 1000 : undefined;
-function parseWinRows(rows) {
-  const out = [];
-  let before;
-  for (const r of rows) {
-    if (r.s === before)
-      continue;
-    before = r.s;
-    let v;
-    try {
-      v = JSON.parse(r.s);
-    } catch {
-      continue;
-    }
-    if (v.t !== "win" || v.to !== "open" && v.to !== "closed")
-      continue;
-    const str = (k) => typeof v[k] === "string" ? v[k] : "";
-    out.push({ to: v.to, how: str("how") || "now", by: str("by"), who: str("who"), name: str("name"), nb: sec(v.nb), of: sec(v.of), at: sec(v.at) ?? (r.lc ?? r.lu ?? 0) * 1000, atS: typeof v.at === "number" ? v.at : undefined, raw: r.s });
-  }
-  return out.sort((a, b) => a.at - b.at);
-}
-var same = (a, b) => a !== undefined && Math.abs(a - b) < 1;
-function standing(rows) {
-  const undone = new Set;
-  for (const u of rows) {
-    if (u.how !== "undo")
-      continue;
-    const r = rows.find((x) => x !== u && x.how !== "undo" && same(u.of, x.at));
-    if (r)
-      undone.add(r);
-  }
-  return rows.filter((r) => r.how !== "undo" && !undone.has(r));
-}
-var rowsWritten = (fix) => fix === "closed_now" ? 2 : 1;
-var CLOCK_MARGIN = 30000;
-var rowsBefore = (rows) => rows.map((r) => r.raw);
-function undoTargets(rows, since, want, before) {
-  const had = new Set(before);
-  const mine = standing(rows).filter((r) => !had.has(r.raw) && r.at >= since - CLOCK_MARGIN).reverse().slice(0, want);
-  if (mine.length < want || mine.some((r) => r.atS === undefined))
-    return;
-  return mine.map((r) => r.atS);
-}
-function whoText(r, me = "") {
-  if (r.by === "apple_home")
-    return "Apple Home";
-  if (r.by === "user")
-    return r.who && me && r.who === me ? "You in Home Assistant" : r.who ? `${r.who} in Home Assistant` : "Home Assistant";
-  if (r.by === "automation")
-    return r.name ? `Automation: ${r.name}` : "An automation";
-  if (r.by === "script")
-    return r.name ? `Script: ${r.name}` : "A script";
-  if (r.by === "contact")
-    return "Contact sensor";
-  return "Home Assistant";
-}
-function when(ms, now) {
-  const d = new Date(ms), n = new Date(now);
-  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((day(n) - day(d)) / 86400000);
-  if (diff === 0)
-    return clock(ms);
-  if (diff === 1)
-    return `yesterday ${clock(ms)}`;
-  return `${d.toLocaleDateString([], { weekday: "short" })} ${clock(ms)}`;
-}
-function windowState(cfg, helper, rows, now, me = "") {
-  const st = standing(rows);
-  const last = st[st.length - 1];
-  const state = helper === "on" ? "open" : helper === "off" ? "closed" : "unknown";
-  const k = st.length - 1;
-  const lastOpen = [...st].reverse().find((r) => r.to === "open");
-  const s = { cfg, state, exact: true, line: "", last };
-  if (state === "open" && lastOpen && (!last || last === lastOpen || last.to === "open")) {
-    const found = lastOpen.how === "found";
-    s.since = found && lastOpen.of !== undefined ? lastOpen.of : lastOpen.at;
-    s.exact = !found;
-    s.line = !found ? `Opened ${when(lastOpen.at, now)} · ${whoText(lastOpen, me)}` : lastOpen.of !== undefined ? `Open since before ${when(lastOpen.of, now)} · ${whoText(lastOpen, me)}` : `Found open ${when(lastOpen.at, now)} · ${lastOpen.nb !== undefined ? `opened after ${when(lastOpen.nb, now)}, time not known` : "opening time not known"}`;
-  } else if (state === "closed" && last && last.to === "closed") {
-    const prev = [...st.slice(0, k)].reverse().find((r) => r.to === "open");
-    if (last.how === "found")
-      s.line = last.of !== undefined ? `Closed since before ${when(last.of, now)}` : `Found closed ${when(last.at, now)}, closing time not known`;
-    else if (prev) {
-      const span = last.at - (prev.how === "found" && prev.of !== undefined ? prev.of : prev.at);
-      s.line = prev.how === "found" && span < 60000 ? `Closed ${when(last.at, now)}, had been open, time not known` : `Closed ${when(last.at, now)}, after ${prev.how === "found" ? "at least " : ""}${duration(span)}`;
-    } else
-      s.line = `Closed ${when(last.at, now)}`;
-  }
-  return s;
-}
-function stateText(s, now) {
-  if (s.state === "unknown")
-    return "Not known";
-  if (s.state === "closed")
-    return "Closed";
-  if (s.since === undefined)
-    return "Open";
-  if (now - s.since >= 24 * 3600000)
-    return `Open since ${when(s.since, now)}`;
-  return `Open for ${s.exact ? "" : "at least "}${duration(now - s.since)}`;
-}
-var spokenDur = (s, now) => s.since === undefined ? "" : now - s.since >= 24 * 3600000 ? ` since ${when(s.since, now)}` : ` for ${s.exact ? "" : "at least "}${durationSpoken(now - s.since)}`;
-var short2 = (s, now) => s.since === undefined ? "" : now - s.since >= 24 * 3600000 ? ` since ${when(s.since, now)}` : ` for ${s.exact ? "" : "at least "}${duration(now - s.since)}`;
-var NUM = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-function tileText(states, now) {
-  const open = states.filter((s) => s.state === "open");
-  const unknown = states.filter((s) => s.state === "unknown");
-  if (states.length && unknown.length === states.length)
-    return { text: "Not known", spoken: "Windows: not known", open: false };
-  const tail = unknown.length ? ` · ${unknown.map((s) => s.cfg.name).join(", ")} not known` : "";
-  const spokenTail = unknown.length ? `. ${unknown.map((s) => s.cfg.name).join(", ")} not known` : "";
-  if (!open.length)
-    return { text: `All closed${tail}`, spoken: `Windows: all closed${spokenTail}`, open: false };
-  if (open.length > 2 && open.length === states.length) {
-    const longest = open.reduce((a, b) => (a.since ?? now) <= (b.since ?? now) ? a : b);
-    return { text: `All ${NUM[open.length] ?? open.length} open, the longest${short2(longest, now)}`, spoken: `Windows: all ${NUM[open.length] ?? open.length} open, the longest${spokenDur(longest, now)}`, open: true };
-  }
-  const text = open.map((s) => `${s.cfg.name} open${short2(s, now)}`).join(" · ") + tail;
-  const spoken = "Windows: " + open.map((s) => `${s.cfg.name} open${spokenDur(s, now)}`).join(", ") + spokenTail;
-  return { text, spoken, open: true };
-}
-function renderWindowsTile(t) {
-  return `<button class="tile${t.open ? " full" : ""}" data-go="sheet:windows" aria-label="${esc(t.spoken)}"><span class="ic"><ha-icon icon="${t.open ? "mdi:window-open" : "mdi:window-closed"}"></ha-icon></span><span class="tx"><span class="tn">Windows</span><span class="ts">${dots2(t.text)}</span></span></button>`;
-}
-var NB2 = " ";
-var dots2 = (x) => esc(x).replace(/ · /g, `${NB2}· `).replace(/(\d) (min|h|s|AM|PM)\b/g, `$1${NB2}$2`);
-var voice = (s) => `${s.cfg.label ?? s.cfg.name}`;
-function switchHtml(s, ui) {
-  const busy = ui.saving?.id === s.cfg.id;
-  const part = (to, word) => {
-    const on = s.state === to;
-    const saving = busy && ui.saving.to === to;
-    return `<button class="sg${on ? " on" : ""}" data-go="win-set:${esc(s.cfg.id)}:${to}"${on ? ' aria-pressed="true"' : ' aria-pressed="false"'}${saving ? ' aria-disabled="true"' : ""}><span class="ck" aria-hidden="true">${on ? "✓" : ""}</span>${saving ? "Saving…" : word}</button>`;
-  };
-  return `<span class="seg2" role="group" aria-label="${esc(voice(s))}">${part("closed", "Closed")}${part("open", "Open")}</span>`;
-}
-function fixChoices(s) {
-  return s.state === "open" ? [
-    { fix: "found_closed", text: "It's closed", sub: "Found closed; since when not known" },
-    { fix: "already_open", text: "It was already open before the last change" }
-  ] : [
-    { fix: "found_open", text: "It's open", sub: "Found open; since when not known" },
-    { fix: "closed_now", text: "It was open, and I closed it just now" },
-    { fix: "already_closed", text: "It was already closed before the last change" }
-  ];
-}
-function renderWindowsSheet(states, ui, now) {
-  const rows = states.map((s) => {
-    const st = ui.status?.id === s.cfg.id ? ui.status : undefined;
-    const status = st ? `<span class="wsl"><span class="wst">${dots2(st.text)}</span>${st.kind === "saved" && st.ofs?.length ? `<button class="wu" data-go="win-undo:${esc(s.cfg.id)}" aria-label="Undo: ${esc(st.text)}">Undo</button>` : ""}</span>` : "";
-    return `<div class="wr" data-win="${esc(s.cfg.id)}"><span class="wt"><span class="wn">${dots2(s.cfg.label ?? s.cfg.name)}</span><span class="ws">${dots2(stateText(s, now))}</span>${s.line ? `<span class="wlc">${dots2(s.line)}</span>` : ""}</span>${switchHtml(s, ui)}${status}</div>`;
-  }).join("");
-  const under = ui.over ? ' aria-hidden="true" inert' : "";
-  return `<div class="sh wsh${ui.over ? " covered" : ""}"><div class="shh"${under}><h2 id="sh-t" tabindex="-1">Windows</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"${under}><p class="wnote">A record only: nothing moves the window. Tap when you open or close one.</p>${rows}<button class="flink" data-go="win-fix:open">Something not right? Fix the record<span aria-hidden="true"> ›</span></button></div>${ui.over ? overHtml(states, ui.over, now) : ""}</div>`;
-}
-var WIN_LIVE = '<p class="vh wlive" aria-live="polite"></p>';
-function overHtml(states, o, now) {
-  const row = (go, text, sub) => `<button class="oc" data-go="${esc(go)}"><span class="ocn">${dots2(text)}</span>${sub ? `<span class="ocs">${dots2(sub)}</span>` : ""}</button>`;
-  let body;
-  let back;
-  if (o.step === "pick") {
-    back = `<button class="back" data-go="win-fix:close">‹ Windows</button>`;
-    body = `<p class="slq">Which window?</p>${states.map((s) => row(`win-fix:pick:${s.cfg.id}`, s.cfg.label ?? s.cfg.name, `Recorded: ${stateText(s, now).replace(/^Open/, "open").replace(/^Closed/, "closed").replace(/^Not known/, "not known")}`)).join("")}`;
-  } else {
-    const s = states.find((x) => x.cfg.id === o.id);
-    back = `<button class="back" data-go="win-fix:back">‹ Back</button>`;
-    body = `<p class="slq"><b>${dots2(s.cfg.label ?? s.cfg.name)}</b><br>Recorded ${s.state === "open" ? "open" : "closed"}. What did you find?</p>${fixChoices(s).map((c) => row(`win-fix:do:${s.cfg.id}:${c.fix}`, c.text, c.sub)).join("")}`;
-  }
-  return `<div class="ovl" data-go="win-fix:close"></div><div class="slide" role="dialog" aria-modal="true" aria-labelledby="sl-t"><div class="grab" aria-hidden="true"></div><div class="slh">${back}<h3 id="sl-t" tabindex="-1">Fix the record</h3><span aria-hidden="true"></span></div><div class="slb">${body}</div></div>`;
-}
-function fixAnnounce(s, fix) {
-  const n = s.cfg.label ?? s.cfg.name;
-  const m = {
-    found_open: ["Recorded: found open", `Recorded: ${n} found open, opening time not known`],
-    found_closed: ["Recorded: found closed", `Recorded: ${n} found closed, closing time not known`],
-    closed_now: ["Recorded: found open, closed now", `Recorded: ${n} found open and closed now`],
-    already_open: ["Recorded: already open before the last change", `Recorded: ${n} was already open before the last change`],
-    already_closed: ["Recorded: already closed before the last change", `Recorded: ${n} was already closed before the last change`]
-  };
-  const [status, announce] = m[fix] ?? ["Recorded", `Recorded: ${n}`];
-  return { status, announce };
-}
-var windowsCss = `
-  .wsh { container: wsh / inline-size; position: relative; }
-  .wsh .wnote { margin: 0; padding: 8px 0 4px; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
-  .wsh .wr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 12px 0; border-top: 1px solid var(--divider-color); }
-  .wsh .wnote + .wr { border-top: 0; }
-  .wsh .wt { display: flex; flex-direction: column; min-width: 0; }
-  .wsh .wn { font-size: 17px; line-height: 24px; font-weight: 700; overflow-wrap: break-word; }
-  .wsh .ws { font-size: 16px; line-height: 22px; overflow-wrap: break-word; }
-  .wsh .wlc { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); overflow-wrap: break-word; }
-  .wsh .wsl { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
-  .wsh .wst { font-size: 15px; line-height: 20px; font-weight: 600; }
-  .wsh .wu { width: auto; min-width: 88px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 22px; font: inherit; font-size: 15px; font-weight: 600;
-             color: var(--primary-text-color); background: rgba(var(--rgb-primary-text-color, 95,99,104), .10); cursor: pointer; }
-  /* the state is the control: Closed | Open, the current part filled and bold with a check mark (owner decision 6) */
-  .seg2 { display: inline-grid; grid-template-columns: 1fr 1fr; justify-self: start; margin-top: 8px; border-radius: 12px;
-          box-shadow: inset 0 0 0 1px var(--secondary-text-color); width: 248px; max-width: 100%; }
-  .seg2 .sg { width: auto; min-height: 44px; padding: 0 12px; border: 0; border-radius: 12px; font: inherit; font-size: 16px; font-weight: 400; cursor: pointer;
-              color: var(--primary-text-color); background: none; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
-  .seg2 .sg.on { background: var(--primary-text-color); color: var(--card-background-color); font-weight: 700; }
-  .seg2 .sg .ck { display: inline-block; width: 1em; text-align: center; }
-  .seg2 .sg:not(.on) .ck { display: none; }
-  .seg2 .sg:focus-visible, .wsh .flink:focus-visible, .wsh .oc:focus-visible, .wsh .back:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-  /* Fix the record: a small quiet link, then a card that slides in over the sheet (owner decision 8) */
-  .wsh .flink { display: block; width: auto; min-height: 44px; margin: 8px 0 4px; padding: 0; border: 0; background: none; font: inherit; font-size: 15px;
-                line-height: 20px; color: var(--secondary-text-color); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; text-align: left; }
-  .wsh .ovl { position: absolute; inset: 0; background: rgba(0,0,0,.35); z-index: 3; }
-  .wsh .slide { position: absolute; left: 0; right: 0; bottom: 0; max-height: calc(100% - 56px); z-index: 4; display: flex; flex-direction: column;
-                border-radius: 16px 16px 0 0; background: var(--card-background-color); box-shadow: 0 -2px 16px rgba(0,0,0,.25); animation: wslide .2s ease-out; }
-  @keyframes wslide { from { transform: translateY(24px); opacity: .6; } }
-  @media (prefers-reduced-motion: reduce) { .wsh .slide { animation: none; } }
-  .wsh .grab { width: 36px; height: 5px; border-radius: 3px; margin: 6px auto 0; background: var(--divider-color); }
-  .wsh .slh { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 2px 8px 6px; border-bottom: 1px solid var(--divider-color); }
-  .wsh .slh h3 { margin: 0; font-size: 17px; line-height: 24px; font-weight: 700; text-align: center; }
-  .wsh .slh h3:focus { outline: none; }
-  .wsh .back { justify-self: start; width: auto; min-height: 44px; padding: 0 10px; border: 0; background: none; font: inherit; font-size: 16px; font-weight: 600;
-               color: var(--primary-text-color); cursor: pointer; white-space: nowrap; }
-  .wsh .slb { overflow-y: auto; padding: 8px 16px 16px; display: grid; gap: 8px; align-content: start; }
-  .wsh .slq { margin: 0 0 4px; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
-  .wsh .slq b { color: var(--primary-text-color); font-size: 16px; line-height: 22px; }
-  .wsh .oc { display: grid; width: 100%; min-height: 44px; padding: 10px 14px; border: 0; border-radius: 12px; text-align: left; font: inherit; cursor: pointer;
-             color: var(--primary-text-color); background: rgba(var(--rgb-primary-text-color, 95,99,104), .08); }
-  .wsh .ocn { font-size: 16px; line-height: 22px; font-weight: 600; }
-  .wsh .ocs { font-size: 14px; line-height: 20px; }
-  /* large text (a narrow sheet in CSS px): the switch's parts stack, each full width */
-  @container wsh (max-width: 300px) {
-    .seg2 { width: 100%; grid-template-columns: 1fr; }
-    .wsh .shh { flex-wrap: wrap; }
-  }
-`;
 
 // src/home-glass-card.ts
 var css = `
@@ -2728,7 +2901,9 @@ class HomeGlassCard extends HTMLElement {
         if (!d || !this._hass || !this.config)
           return;
         this.sheetKind = "limits";
-        d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "");
+        const o = this.outdoor();
+        const out = o ? outdoorProblem(o) : undefined;
+        d.innerHTML = renderSheet(homeView(this.config, this._hass.states, this.today), this.config.status_path ? "path:" + this.config.status_path : "", out ? [out] : []);
         d.showModal();
         d.querySelector("#sh-t")?.focus();
       } else if (kind === "event") {
@@ -2973,6 +3148,17 @@ class HomeGlassCard extends HTMLElement {
     } else
       st.ofs = ofs;
   }
+  outdoor() {
+    const c = this.config;
+    if (!c?.outdoor || !this._hass)
+      return;
+    const states = this._hass.states;
+    return outdoorView(c, states, c.outdoor.log ? this.hist[c.outdoor.log] ?? [] : [], c.windows?.items.length ? this.windowStates() : undefined);
+  }
+  outdoorHtml() {
+    const o = this.outdoor();
+    return o ? { level: o.level, html: outdoorPanel(o, Date.now()) } : undefined;
+  }
   windowsTile() {
     if (!this.config?.windows?.items.length)
       return;
@@ -3111,7 +3297,7 @@ class HomeGlassCard extends HTMLElement {
     }
   }
   histIds() {
-    const w = this.config?.layout === "home" ? (this.config.windows?.items ?? []).map((x) => x.log).filter((e) => !!e) : [];
+    const w = this.config?.layout === "home" ? [...(this.config.windows?.items ?? []).map((x) => x.log), this.config.outdoor?.log].filter((e) => !!e) : [];
     return [...new Set([...this.logsOf().map((l) => l.entity), ...w])];
   }
   mergeCurrent() {
@@ -3247,10 +3433,10 @@ class HomeGlassCard extends HTMLElement {
     const config = this.config;
     if (config.layout === "home") {
       if (!this.root.querySelector("#home")) {
-        this.root.innerHTML = `<style>${homeCss}${historyCss}${windowsCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
+        this.root.innerHTML = `<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
         this.wireSheet(this.root.querySelector("dialog.sheet"));
       }
-      this.root.querySelector("#home").innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile());
+      this.root.querySelector("#home").innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml());
       return;
     }
     const rooms = view(config, hass.states);

@@ -129,7 +129,7 @@ const plural = (n: number, w: string) => `${n} ${w.toLowerCase()}${n === 1 || w 
 // no colour, no new level; its head is not a button (no limit was crossed, so there is no sheet to show).
 // Closing the loop: for 10 min after a rise is over (Air control keeps the entry that long), its row says "back down
 // to 160 since 11:46" and sorts after rises; the head names recoveries only when nothing rose.
-function statusPanel(v: HomeView, statusGo: string): string {
+function statusPanel(v: HomeView, statusGo: string): { sev: Section; html: string }[] {
   const shown = new Set(v.shown);
   const sections: Section[] = (["warning", "caution", "offline"] as Severity[]).filter((sev) => v.problems.some((p) => p.severity === sev));
   if (v.within.length) sections.push("ok");
@@ -159,9 +159,22 @@ function statusPanel(v: HomeView, statusGo: string): string {
         lastWhere = p.where;
       }
       if (hidden) body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${hidden} more</span><span class="pk">on the Air screen</span></button>`;
-      return `<div class="panel full ${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>`;
-    })
-    .join("");
+      return { sev, html: `<div class="panel full ${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>` };
+    });
+}
+/**
+ * The Outside air panel (#51) among the indoor ones: by level, indoor first at the same level (owner decision 2); the
+ * grey "missing" panel below every indoor panel (an unlit "within limits" one included).
+ */
+function panels(v: HomeView, statusGo: string, outdoor?: { level: "caution" | "warning" | "missing"; html: string }): string {
+  const indoor = statusPanel(v, statusGo);
+  if (!outdoor?.html) return indoor.map((p) => p.html).join("");
+  const rank: Record<Section, number> = { warning: 0, caution: 1, offline: 2, ok: 3 };
+  const mine = outdoor.level === "missing" ? 9 : rank[outdoor.level];
+  const at = indoor.findIndex((p) => rank[p.sev] > mine);
+  const parts = indoor.map((p) => p.html);
+  parts.splice(at < 0 ? parts.length : at, 0, outdoor.html);
+  return parts.join("");
 }
 
 /** Home Assistant's own health, in its own panel (never under "Air"): only when something needs attention. */
@@ -201,10 +214,14 @@ function problemRow(p: Problem, sameWhere: boolean): string {
 }
 
 /** The "Limits crossed" sheet — every problem (not only the shown ones), its limit, and a full-width link to the standard. */
-export function renderSheet(v: HomeView, statusGo = ""): string {
+export function renderSheet(v: HomeView, statusGo = "", outdoor: Problem[] = []): string {
   let body = "";
   let lastSec: Severity | undefined;
-  for (const p of v.problems) {
+  // the outdoor entry after the indoor ones of its level (indoor first, owner decision 2)
+  const rank: Record<string, number> = { warning: 0, caution: 1, offline: 2, ok: 3 };
+  const all = [...v.problems, ...outdoor].map((p, i) => ({ p, i })).sort((a, b) => rank[a.p.severity]! - rank[b.p.severity]! || a.i - b.i).map((x) => x.p);
+  for (const p of all) {
+    if (p.severity === "ok") continue;
     if (p.severity !== lastSec) {
       body += `<h3 class="shs ${p.severity}"><span class="gl" aria-hidden="true">${SECTION[p.severity].glyph}</span>${SECTION[p.severity].word}</h3>`;
       lastSec = p.severity;
@@ -243,7 +260,7 @@ const tile = (go: string, ic: string, name: string, state: string, label: string
  * windows: the Windows tile (window buttons, #43; plain, owner decision 9): beside Lights when all are closed, full
  * width above Lights when one is open (what's open first).
  */
-export function renderHome(v: HomeView, config: CardConfig, activity = "", windows?: { html: string; open: boolean }): string {
+export function renderHome(v: HomeView, config: CardConfig, activity = "", windows?: { html: string; open: boolean }, outdoor?: { level: "caution" | "warning" | "missing"; html: string }): string {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
   let tiles = windows?.open ? windows.html : "";
   if (v.lights) {
@@ -274,5 +291,5 @@ export function renderHome(v: HomeView, config: CardConfig, activity = "", windo
       "mdi:weather-partly-cloudy",
     )}<span class="tx"><span class="tn">Weather</span><span class="ts">${esc(w.temperature)}${esc(w.unit)} ${esc(w.condition)}${hl}</span></span></span>${grid}</button>`;
   }
-  return `<div class="home">${statusPanel(v, statusGo)}${systemPanel(v)}${roomsBlock(v)}${tiles}</div>`;
+  return `<div class="home">${panels(v, statusGo, outdoor)}${systemPanel(v)}${roomsBlock(v)}${tiles}</div>`;
 }
