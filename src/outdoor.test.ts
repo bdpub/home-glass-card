@@ -65,6 +65,25 @@ describe("the level and since when (one level sensor; the log says since when)",
     expect(outdoorView(config(), states("caution"), [], undefined)!.inside).toEqual({ where: "Office", value: 8 });
     expect(outdoorView(config(), states("caution", { "sensor.office_pm": st("16", "µg/m³") }), [], undefined)!.inside).toBeUndefined();
   });
+  test("Inside: not 'within limits' while a room's PM2.5 has no value (offline)", () => {
+    expect(outdoorView(config(), states("caution", { "sensor.office_pm": st("unavailable") }), [], undefined)!.inside).toBeUndefined();
+  });
+  test("a broken level sensor is never silent: unavailable for 5 min, or gone, shows 'Outdoor level not known'", () => {
+    const now = t(10, 19) * 1000;
+    const un = (min: number) => ({ "sensor.out_level": { state: "unavailable", attributes: {}, last_changed: new Date(now - min * 60_000).toISOString() } });
+    expect(outdoorView(config(), states("ok", un(2)), [], undefined, now)).toBeUndefined(); // a restart's moment: quiet
+    const o = outdoorView(config(), states("ok", un(6)), [], [windowState(DEN, "off", [], NOW)], now)!;
+    expect([o.level, o.gone, o.last]).toEqual(["missing", true, now - 6 * 60_000]);
+    const html = outdoorPanel(o, now);
+    expect(plain(html)).toBe(`Outside air Outdoor level not known since ${clock(now - 6 * 60_000)} Windows All recorded closed`);
+    expect(html).toContain("mdi:help-circle-outline");
+    expect(labels(html)[0]).toBe(`Outdoor level not known since ${clock(now - 6 * 60_000)}: Outside air.`);
+    const gone = { ...states("ok") } as Record<string, unknown>;
+    delete gone["sensor.out_level"];
+    const g = gone as Parameters<typeof outdoorView>[1];
+    expect(outdoorView(config(), g, [], undefined, now, now - 60_000)).toBeUndefined();
+    expect(plain(outdoorPanel(outdoorView(config(), g, [], undefined, now, now - 10 * 60_000)!, now))).toBe("Outside air Outdoor level not known");
+  });
   test("`outdoor` needs a level and an average", () => {
     expect(() => config({ outdoor: { level: "sensor.x" } })).toThrow(/outdoor/);
   });
@@ -76,11 +95,11 @@ describe("the panel: facts only, neutral words (owner decisions 1, 4, 5)", () =>
     const o = outdoorView(config(), states("caution"), [lvl("ok", "caution", t(9, 31))], closed)!;
     const html = outdoorPanel(o, NOW);
     expect(plain(html)).toBe(
-      `Outside air Limits › Caution: PM2.5 above the WHO guideline Outside PM2.5, 30-min average 18 µg/m³ latest 21 · average above 15 since ${clock(t(9, 31) * 1000)} Windows All recorded closed Inside PM2.5 within limits 8 µg/m³ highest: Office`,
+      `Outside air Limits › Caution: PM2.5 above 15, the WHO 24-hour guideline value Outside PM2.5, 30-min average 18 µg/m³ latest 21 · average above 15 since ${clock(t(9, 31) * 1000)} Windows All recorded closed Inside PM2.5 within limits 8 µg/m³ highest: Office`,
     );
     expect(html).toContain("· average above 15 since"); // the separator ends a line, never starts one
     expect(labels(html)).toEqual([
-      "Caution: Outside air. PM 2.5 above the WHO guideline, 30-minute average 18 micrograms per cubic metre. Windows all recorded closed. Show limits and sources.",
+      "Caution: Outside air. PM 2.5 above 15, the WHO 24-hour guideline value, 30-minute average 18 micrograms per cubic metre. Windows all recorded closed. Show limits and sources.",
       `Caution: Outside, PM 2.5 30-minute average 18, latest 21, average above 15 since ${clock(t(9, 31) * 1000)}`,
       "Windows, all recorded closed. Opens the window buttons",
       "Inside, PM 2.5 within limits, 8 micrograms per cubic metre, highest Office",
@@ -95,7 +114,7 @@ describe("the panel: facts only, neutral words (owner decisions 1, 4, 5)", () =>
     const open = [windowState(DEN, "on", rows, NOW)];
     const log = [lvl("ok", "caution", t(9, 31)), lvl("caution", "warning", t(9, 48))];
     const html = outdoorPanel(outdoorView(config(), states("warning", { "sensor.out_avg": st("27.1"), "sensor.out_pm": st("30") }), log, open)!, NOW);
-    expect(plain(html)).toContain("Warning: PM2.5 above the EU daily limit");
+    expect(plain(html)).toContain("Warning: PM2.5 above 25, the EU daily limit value");
     expect(plain(html)).toContain(`Den Window recorded open Open for at least 22 min · found open ${clock(t(9, 57) * 1000)}`);
     expect(labels(html)[2]).toBe(`Den window, recorded open for at least 22 minutes, found open ${clock(t(9, 57) * 1000)}. Opens the window buttons`);
     const held = outdoorPanel(outdoorView(config(), states("warning", { "sensor.out_avg": st("23.6") }), log, open)!, NOW);
@@ -150,11 +169,11 @@ describe("Activity: the outdoor level's rows and the left-open push's row, neutr
     expect(items.map((i) => plain(renderRow(i, meta)))).toEqual([
       `Outdoor reading missing since ${clock(t(11, 12) * 1000)} ${clock(t(12, 12) * 1000)} Outside`,
       `Back within limits ${clock(t(11, 25) * 1000)} Outside · 30-min average 13`,
-      `Warning: PM2.5 above the EU daily limit ${clock(t(9, 48) * 1000)} Outside · 30-min average 25`,
-      `Caution: PM2.5 above the WHO guideline ${clock(t(9, 31) * 1000)} Outside · 30-min average 16`,
+      `Warning: PM2.5 above 25, the EU daily limit value ${clock(t(9, 48) * 1000)} Outside · 30-min average 25`,
+      `Caution: PM2.5 above 15, the WHO 24-hour guideline value ${clock(t(9, 31) * 1000)} Outside · 30-min average 16`,
     ]);
     expect(items.every((i) => renderRow(i, meta).includes('class="ev quiet'))).toBe(true);
-    expect(labels(renderRow(items[3]!, meta))[0]).toBe(`Caution: Outside. PM 2.5 above the WHO guideline. 30-minute average 16. ${clock(t(9, 31) * 1000)}. Details`);
+    expect(labels(renderRow(items[3]!, meta))[0]).toBe(`Caution: Outside. PM 2.5 above 15, the WHO 24-hour guideline value. 30-minute average 16. ${clock(t(9, 31) * 1000)}. Details`);
   });
   test("the push's row: the code smoky in neutral words with the panel's number; never 'Smoky'", () => {
     setMe("Alex");
@@ -165,9 +184,9 @@ describe("Activity: the outdoor level's rows and the left-open push's row, neutr
     ];
     const items = pairEntries(parseEntries(w, "w"), NOW).filter((i) => i.kind === "nudge");
     const m = { room: "Den", device: "Den window", type: "window" };
-    expect(plain(renderRow(items[1]!, m))).toBe(`Reminder sent: Den window open 10 min ${clock(t(10, 0) * 1000)} Den · Outdoor PM2.5 above the EU daily limit · 30-min average 26`);
-    expect(plain(renderRow(items[0]!, m))).toContain("Den · Outdoor PM2.5 above the EU daily limit"); // no avg yet: no number
-    expect(labels(renderRow(items[1]!, m))[0]).toBe(`Window, Den. Reminder sent: Den window open 10 minutes. Outdoor PM 2.5 above the EU daily limit, 30-minute average 26. ${clock(t(10, 0) * 1000)}. Details`);
+    expect(plain(renderRow(items[1]!, m))).toBe(`Reminder sent: Den window open 10 min ${clock(t(10, 0) * 1000)} Den · Outdoor PM2.5 above 25, the EU daily limit value · 30-min average 26`);
+    expect(plain(renderRow(items[0]!, m))).toContain("Den · Outdoor PM2.5 above 25, the EU daily limit value"); // no avg yet: no number
+    expect(labels(renderRow(items[1]!, m))[0]).toBe(`Window, Den. Reminder sent: Den window open 10 minutes. Outdoor PM 2.5 above 25, the EU daily limit value, 30-minute average 26. ${clock(t(10, 0) * 1000)}. Details`);
     expect(items.map((i) => renderRow(i, m)).join("")).not.toMatch(/smoky/i);
     setMe("");
   });

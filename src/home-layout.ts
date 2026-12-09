@@ -159,7 +159,7 @@ function statusPanel(v: HomeView, statusGo: string): { sev: Section; html: strin
         lastWhere = p.where;
       }
       if (hidden) body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${hidden} more</span><span class="pk">on the Air screen</span></button>`;
-      return { sev, html: `<div class="panel full ${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>` };
+      return { sev, html: `<div class="panel full ${sev}" data-key="air-${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>` };
     });
 }
 /**
@@ -196,7 +196,7 @@ function systemPanel(v: HomeView): string {
           }</span></div>`;
         })
         .join("");
-      return `<div class="panel full ${sev}">${head}<div class="pt">${body}</div></div>`;
+      return `<div class="panel full ${sev}" data-key="system-${sev}">${head}<div class="pt">${body}</div></div>`;
     })
     .join("");
 }
@@ -240,7 +240,7 @@ export function renderSheet(v: HomeView, statusGo = "", outdoor: Problem[] = [])
 const flagged = (r?: Reading) => !!r && (r.level === "caution" || r.level === "warning");
 
 function roomsBlock(v: HomeView): string {
-  return `<div class="rooms full">${v.rooms
+  return `<div class="rooms full" data-key="rooms">${v.rooms
     .map((r) => {
       const t = r.temperature;
       const h = r.humidity;

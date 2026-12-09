@@ -11,6 +11,8 @@ import { type Filter, activityCss, filterQuery, parseFilter, renderControls, ren
 import { type CardConfig, type Header, type Reading, type States, homeView, validate, view, watched } from "./model";
 import { esc } from "./util";
 import { outdoorCss, outdoorPanel, outdoorProblem, outdoorView } from "./outdoor";
+import { type FeedConnection, HistoryFeed, Ticker, announce } from "./feed";
+import { morphElement, morphInto } from "./morph";
 import { type WinState, type WinUi, WIN_LIVE, fixAnnounce, parseWinRows, renderWindowsSheet, renderWindowsTile, rowsBefore, rowsWritten, tileText, undoTargets, windowState, windowsCss } from "./windows";
 
 interface Hass {
@@ -21,8 +23,9 @@ interface Hass {
   callWS?: <T>(msg: Record<string, unknown>) => Promise<T>;
   themes?: { darkMode?: boolean };
   callService?: (domain: string, service: string, data?: Record<string, unknown>) => Promise<unknown>;
-  connection?: {
-    subscribeMessage: (cb: (msg: { forecast?: { temperature?: number; templow?: number }[] }) => void, msg: Record<string, unknown>) => Promise<() => void>;
+  // Home Assistant's websocket connection: subscriptions (history/stream, the forecast) and its "ready" event
+  connection?: FeedConnection & {
+    subscribeMessage: (cb: (msg: never) => void, msg: Record<string, unknown>, opts?: { resubscribe?: boolean }) => Promise<() => void>;
   };
 }
 
@@ -227,13 +230,12 @@ class HomeGlassCard extends HTMLElement {
     const c = this.config!;
     const out = this.root.querySelector(".out");
     const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), this.metaOf(), Math.round((c.hours ?? 240) / 24));
+    // redraws keep the nodes that stay (focus, the VoiceOver cursor, the result count's live region)
     if (!out || redrawControls) {
-      const focused = this.root.activeElement as HTMLElement | null;
-      const key = focused?.dataset?.f;
-      this.root.innerHTML = `<style>${activityCss}${sheetCss}${eventSheetCss}${storyCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
-      this.wireSheet(this.root.querySelector<HTMLDialogElement>("dialog.sheet")!);
-      if (key) this.root.querySelector<HTMLElement>(`[data-f="${key}"]`)?.focus(); // keep the menu focused for VoiceOver
-    } else out.innerHTML = results;
+      const key = (this.root.activeElement as HTMLElement | null)?.dataset?.f;
+      morphInto(this.frame(`<style>${activityCss}${sheetCss}${eventSheetCss}${storyCss}</style>`, "gl"), `${renderControls(this.filter, this.rooms())}<div class="out">${results}</div>`);
+      if (key && !this.root.activeElement) this.root.querySelector<HTMLElement>(`[data-f="${key}"]`)?.focus(); // the menu, if it was replaced
+    } else morphInto(out, results);
   }
 
   /** Backdrop tap closes the sheet (Esc is native); focus returns to what opened it (the row, or the Status head). */
@@ -242,7 +244,7 @@ class HomeGlassCard extends HTMLElement {
   private storyCache?: { key: string; stories: Story[] };
   /** Every purifier's stories, built on a tap and kept while the loaded rows and the minute stay the same. */
   private stories(entries: Entry[], items: Item[], now: number): Story[] {
-    const key = [this.histStart, Math.floor(now / 60_000), entries.length, ...this.logsOf().map((l) => this.hist[l.entity]?.at(-1)?.lc ?? "")].join("|");
+    const key = [this.histStart, Math.floor(now / 60_000), entries.length, this.feed?.buf.version ?? 0].join("|");
     if (this.storyCache?.key !== key) this.storyCache = { key, stories: buildStories(entries, items, this.metaOf(), now, this.histStart, { days: Math.round((this.config?.hours ?? 240) / 24) }) };
     return this.storyCache.stories;
   }
@@ -255,27 +257,47 @@ class HomeGlassCard extends HTMLElement {
     const w = this.config?.windows;
     const h = this._hass;
     if (!w || !h) return [];
-    return w.items.map((c) => windowState(c, h.states[c.entity]?.state, parseWinRows(c.log ? (this.hist[c.log] ?? []) : []), now, h.user?.name ?? ""));
+    return w.items.map((c) => windowState(c, h.states[c.entity]?.state, this.winRows(c.log), now, h.user?.name ?? ""));
   }
-  /** Redraw the open Windows sheet, keeping its scroll and the focused control (minute ticks never redraw it). */
+  /** A window log's rows, parsed once per change of that log. */
+  private winRowCache = new Map<string, { v: number; rows: ReturnType<typeof parseWinRows> }>();
+  private winRows(log?: string) {
+    if (!log) return [];
+    const v = this.feed?.buf.ver[log] ?? -1;
+    const c = this.winRowCache.get(log);
+    if (c && c.v === v) return c.rows;
+    const rows = parseWinRows(this.hist[log] ?? []);
+    this.winRowCache.set(log, { v, rows });
+    return rows;
+  }
+  /**
+   * Redraw the open Windows sheet in place (nodes that stay keep focus and the VoiceOver cursor). `focus`: after the
+   * person's own action, the control to focus; otherwise focus moves only if the focused node is gone.
+   */
   private refreshWindows(focus?: string) {
     const d = this.root.querySelector<HTMLDialogElement>("dialog.sheet");
     if (!d?.open || this.sheetKind !== "windows") return;
-    const top = d.querySelector<HTMLElement>(".shb")?.scrollTop ?? 0;
-    const had = focus ?? (this.root.activeElement as HTMLElement | null)?.dataset?.go;
+    this.winKey = this.windowsKey();
+    const had = (this.root.activeElement as HTMLElement | null)?.dataset?.go;
     const sh = d.querySelector<HTMLElement>(".wsh");
-    if (sh) sh.outerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now()); // the live region stays
+    if (sh) morphElement(sh, renderWindowsSheet(this.windowStates(), this.winUi, Date.now())); // the live region stays
     else d.innerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now()) + WIN_LIVE;
-    // an announcement is spoken once: set on the region that was already there, then forgotten
+    // an announcement is spoken once (cleared, then set on the next frame, so a repeat is spoken too), then forgotten
     if (this.winUi.announce) {
       const live = d.querySelector<HTMLElement>(".wlive");
-      if (live) live.textContent = this.winUi.announce;
+      if (live) announce(live, this.winUi.announce, (fn) => requestAnimationFrame(fn));
       this.winUi.announce = undefined;
     }
-    const b = d.querySelector<HTMLElement>(".shb");
-    if (b) b.scrollTop = top;
-    const f = focus === "#sl-t" ? d.querySelector<HTMLElement>("#sl-t") : had ? d.querySelector<HTMLElement>(`[data-go="${CSS.escape(had)}"]`) : null;
-    f?.focus();
+    const want = focus === "#sl-t" ? d.querySelector<HTMLElement>("#sl-t") : focus ? d.querySelector<HTMLElement>(`[data-go="${CSS.escape(focus)}"]`) : null;
+    const active = this.root.activeElement as HTMLElement | null;
+    if (want && want !== active) want.focus();
+    else if (!want && (!active || !active.isConnected) && had) d.querySelector<HTMLElement>(`[data-go="${CSS.escape(had)}"]`)?.focus();
+  }
+  /** What the Windows sheet shows depends on: the helpers, their logs, the sheet's own state, the minute. */
+  private winKey: unknown[] = [];
+  private windowsKey(): unknown[] {
+    const items = this.config?.windows?.items ?? [];
+    return [this.winUi, Math.floor(Date.now() / 60_000), ...items.flatMap((c) => [this._hass?.states[c.entity], c.log ? (this.feed?.buf.ver[c.log] ?? -1) : -1])];
   }
   private onWindow(kind: string, arg: string) {
     const h = this._hass;
@@ -287,7 +309,7 @@ class HomeGlassCard extends HTMLElement {
     // the log's rows at the tap: Undo never names one of these
     const had = (id: string) => {
       const log = w.items.find((x) => x.id === id)?.log;
-      return rowsBefore(parseWinRows(log ? (this.hist[log] ?? []) : []));
+      return rowsBefore(this.winRows(log));
     };
     // `of`: the row's at in seconds exactly as the row has it (the script matches it exactly)
     const fix = (id: string, what: string, of?: number) => Promise.resolve(h.callService?.(script!, service!, { window: id, fix: what, ...(of !== undefined ? { of } : {}) }));
@@ -347,17 +369,28 @@ class HomeGlassCard extends HTMLElement {
         const a = fixAnnounce(s, what);
         this.winUi = { status: { id, kind: "saving", text: "Saving…", since: Date.now(), want: rowsWritten(what), before: had(id), done: a.status, say: a.announce } };
         failAfter(id, "win-fix:open");
-        fix(id, what).catch(() => {
-          if (this.winUi.status?.id !== id || this.winUi.status.kind !== "saving") return;
-          clearTimeout(this.winTimer);
-          this.winUi = { status: { id, kind: "failed", text: "Not saved: try again" }, announce: "Not saved: try again" };
-          this.refreshWindows("win-fix:open");
-        });
+        fix(id, what).then(
+          () => {
+            // the script has run: recorded, whether or not its rows have reached the card yet (Undo follows them)
+            const st = this.winUi.status;
+            if (st?.id !== id || st.kind !== "saving") return;
+            clearTimeout(this.winTimer);
+            this.winUi = { status: { ...st, kind: "saved", text: st.done ?? "Recorded" }, announce: st.say };
+            this.winUndoRow();
+            this.refreshWindows();
+          },
+          () => {
+            if (this.winUi.status?.id !== id || this.winUi.status.kind !== "saving") return;
+            clearTimeout(this.winTimer);
+            this.winUi = { status: { id, kind: "failed", text: "Not saved: try again" }, announce: "Not saved: try again" };
+            this.refreshWindows("win-fix:open");
+          },
+        );
         this.refreshWindows("win-fix:open");
       }
     }
   }
-  /** A new state from Home Assistant: a save in flight that the helper now confirms is recorded. */
+  /** A new state or row: a save in flight that the helper now confirms; the sheet redraws only if its inputs changed. */
   private windowsChanged() {
     const sv = this.winUi.saving;
     if (sv) {
@@ -368,6 +401,8 @@ class HomeGlassCard extends HTMLElement {
       }
     }
     this.winUndoRow();
+    const k = this.windowsKey();
+    if (k.length === this.winKey.length && k.every((x, i) => x === this.winKey[i])) return; // nothing it shows changed
     this.refreshWindows();
   }
   /** The rows a change wrote are in the log: Undo can name them (script.window_fix's `of`); a correction is recorded. */
@@ -375,7 +410,7 @@ class HomeGlassCard extends HTMLElement {
     const st = this.winUi.status;
     if (!st || (st.kind !== "saved" && st.kind !== "saving") || st.ofs || st.since === undefined || !st.want || !st.before) return;
     const cfg = this.config?.windows?.items.find((w) => w.id === st.id);
-    const ofs = cfg?.log ? undoTargets(parseWinRows(this.hist[cfg.log] ?? []), st.since, st.want, st.before) : undefined;
+    const ofs = cfg?.log ? undoTargets(this.winRows(cfg.log), st.since, st.want, st.before) : undefined;
     if (!ofs) return;
     if (st.kind === "saving") {
       clearTimeout(this.winTimer);
@@ -383,12 +418,17 @@ class HomeGlassCard extends HTMLElement {
     } else st.ofs = ofs;
   }
 
+  private levelGone?: number;
   /** The Outside air panel's facts (#51): the level sensor, the averages, the level log, the windows. */
   private outdoor() {
     const c = this.config;
     if (!c?.outdoor || !this._hass) return undefined;
     const states = this._hass.states as unknown as Parameters<typeof outdoorView>[1];
-    return outdoorView(c, states, c.outdoor.log ? (this.hist[c.outdoor.log] ?? []) : [], c.windows?.items.length ? this.windowStates() : undefined);
+    const now = Date.now();
+    // a level sensor that isn't there has no time of its own: since the card first saw it gone
+    if (states[c.outdoor.level]) this.levelGone = undefined;
+    else this.levelGone ??= now;
+    return outdoorView(c, states, c.outdoor.log ? (this.hist[c.outdoor.log] ?? []) : [], c.windows?.items.length ? this.windowStates() : undefined, now, this.levelGone);
   }
   private outdoorHtml(): { level: "caution" | "warning" | "missing"; html: string } | undefined {
     const o = this.outdoor();
@@ -432,7 +472,7 @@ class HomeGlassCard extends HTMLElement {
   };
   private renderNavBar() {
     const c = this.config!;
-    this.root.innerHTML = `<style>${navCss}</style>${renderNav(c.tabs!, location.pathname, c.label)}`;
+    morphInto(this.frame(`<style>${navCss}</style>`, "nv", false), renderNav(c.tabs!, location.pathname, c.label));
   }
   /** Hide HA's view tabs while a nav card is on screen (counted across cards, so view changes don't flicker). */
   private syncTabs() {
@@ -443,18 +483,47 @@ class HomeGlassCard extends HTMLElement {
   }
 
   // ---- layout: history (append-only log in a text helper) ----
-  private hist: Record<string, RawState[]> = {};
-  private histSeq = 0;
-  private histStart?: number; // ms: the loaded window's start (a state dated there began earlier: no duration)
+  // the logs' rows: one history/stream subscription (feed.ts), started on connect, stopped on disconnect
+  private feed?: HistoryFeed;
+  private get hist(): Record<string, RawState[]> {
+    return this.feed?.buf.rows ?? {};
+  }
+  private get histStart(): number | undefined {
+    return this.feed?.buf.start; // ms: the window's start (a state dated there began earlier: no duration)
+  }
   private statusState: unknown;
-  private histState: unknown[] = [];
+  private ticker?: Ticker;
+  private frameKey = "";
+  /**
+   * The card's fixed frame: its styles, one region that is redrawn in place (returned), and the sheet (a <dialog>
+   * that redraws never touch). Rebuilt only when the layout changes.
+   */
+  private frame(style: string, region: string, dialog = true): HTMLElement {
+    const key = style.length + "|" + region;
+    let el = this.root.querySelector<HTMLElement>(`.${region}`);
+    if (this.frameKey !== key || !el) {
+      this.root.innerHTML = `${style}<div class="${region}"></div>${dialog ? `<dialog class="sheet" data-keep aria-labelledby="sh-t"></dialog>` : ""}`;
+      if (dialog) this.wireSheet(this.root.querySelector<HTMLDialogElement>("dialog.sheet")!);
+      this.frameKey = key;
+      el = this.root.querySelector<HTMLElement>(`.${region}`)!;
+    }
+    return el;
+  }
   private logsOf() {
     const c = this.config!;
     if (c.layout === "home") return c.activity?.logs ?? [];
     return c.logs?.length ? c.logs : [{ entity: c.entity!, label: "" }];
   }
-  /** Every loaded row of every log, parsed (rows of the list and the rows only the story sheet uses: trc, start). */
-  private historyEntries() {
+  private entryCache?: { v: number; start?: number; entries: Entry[] };
+  /** Every loaded row of every log, parsed once per change (rows of the list and the rows only stories use). */
+  private historyEntries(): Entry[] {
+    const v = this.feed?.buf.version ?? -1;
+    if (this.entryCache && this.entryCache.v === v && this.entryCache.start === this.histStart) return this.entryCache.entries;
+    const entries = this.parseAll();
+    this.entryCache = { v, start: this.histStart, entries };
+    return entries;
+  }
+  private parseAll(): Entry[] {
     const c = this.config!;
     // merging several logs is presentation: each keeps its own entries
     const multi = c.layout === "home" || !!c.logs?.length;
@@ -500,60 +569,34 @@ class HomeGlassCard extends HTMLElement {
     );
     return { text: parts.filter((x) => x && x !== "unknown").join(" · "), on: st.state === "on" };
   }
-  private timer?: number;
-  private async loadHistory() {
-    const c = this.config!;
-    const h = this._hass;
-    if (!h?.callWS) return;
-    const ids = this.histIds();
-    const startMs = Date.now() - (c.hours ?? 240) * 3600e3;
-    const start = new Date(startMs).toISOString();
-    const seq = ++this.histSeq;
-    try {
-      const r = await h.callWS<Record<string, RawState[]>>({
-        type: "history/history_during_period", start_time: start, entity_ids: ids,
-        include_start_time_state: true, significant_changes_only: false, minimal_response: false, no_attributes: true,
-      });
-      if (seq !== this.histSeq) return; // a newer load is under way: its answer wins
-      this.histStart = startMs;
-      // rows seen live that the recorder hasn't returned yet (two rows written ms apart: the first can be missing
-      // from both answers) stay
-      const old = this.hist;
-      this.hist = Object.fromEntries(
-        ids.map((id) => {
-          const rows = r[id] ?? [];
-          const lastT = rows.at(-1)?.lc ?? rows.at(-1)?.lu ?? 0;
-          const have = new Set(rows.map((x) => x.s));
-          return [id, [...rows, ...(old[id] ?? []).filter((x) => (x.lc ?? x.lu ?? 0) >= lastT && !have.has(x.s))]];
-        }),
-      );
-    } catch {
-      if (seq !== this.histSeq) return;
-      this.hist = {};
-    }
-    this.mergeCurrent();
+  /** New rows arrived (or the window moved): redraw what shows them. */
+  private histChanged() {
     this.renderHistory();
-    if (this.sheetKind === "windows") {
-      this.winUndoRow(); // the row the change wrote: Undo can name it now
-      this.refreshWindows(); // and the sheet's last-change lines
-    }
+    if (this.sheetKind === "windows") this.windowsChanged(); // the row a change wrote: Undo can name it; its lines
   }
-  /** The newest entry may not be in the recorder yet: append the live state if it's missing. */
+  /** Start the stream for the card's logs (on connect, and when the connection or the logs change). */
+  private startFeed() {
+    const c = this.config;
+    const conn = this._hass?.connection;
+    const ids = c && c.layout !== "nav" ? this.histIds() : [];
+    if (!c || !this.isConnected || !ids.length) return;
+    const windowMs = (c.hours ?? 240) * 3600e3;
+    this.feed ??= new HistoryFeed({ now: () => Date.now(), setTimeout: (f, ms) => window.setTimeout(f, ms), clearTimeout: (t) => window.clearTimeout(t as number) }, windowMs, () => this.histChanged());
+    if (conn?.subscribeMessage) this.feed.start(conn, ids);
+  }
+  /** The minute: times and durations move on; rows that left the window go. */
+  private onTick = () => {
+    this.feed?.trim();
+    this.renderHistory();
+    if (this.sheetKind === "windows") this.windowsChanged();
+  };
+  private onVisible = () => {
+    if (!document.hidden) this.ticker?.visible();
+  };
   /** Every log the card reads history for: the Activity logs and, on Home, the windows' logs. */
   private histIds(): string[] {
     const w = this.config?.layout === "home" ? [...(this.config.windows?.items ?? []).map((x) => x.log), this.config.outdoor?.log].filter((e): e is string => !!e) : [];
     return [...new Set([...this.logsOf().map((l) => l.entity), ...w])];
-  }
-  private mergeCurrent() {
-    for (const entity of this.histIds()) {
-      const s = this._hass?.states[entity];
-      if (!s) continue;
-      const rows = (this.hist[entity] ??= []);
-      const t = Date.parse((s as unknown as { last_changed?: string }).last_changed ?? "") / 1000;
-      // by content (a correction writes two rows ms apart, so a time guard would drop the second), against the last
-      // few rows: a history answer can already hold a row newer than this state object
-      if (!rows.slice(-8).some((x) => x.s === s.state)) rows.push({ s: s.state, lc: t });
-    }
   }
   private renderHistory() {
     const c = this.config!;
@@ -567,23 +610,25 @@ class HomeGlassCard extends HTMLElement {
     }
     const now = Date.now();
     const items = this.historyItems();
-    if (c.mode === "list" && this.root.querySelector("dialog.sheet[open]")) return; // details open: don't redraw under it
-    this.root.innerHTML = `<style>${historyCss}${sheetCss}${eventSheetCss}${storyCss}</style>${
-      c.mode === "list"
-        ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) + `<dialog class="sheet" aria-labelledby="sh-t"></dialog>`
-        : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())
-    }`;
+    const region = this.frame(`<style>${historyCss}${sheetCss}${eventSheetCss}${storyCss}</style>`, "hv", c.mode === "list");
+    morphInto(
+      region,
+      c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText()),
+    );
   }
 
   setConfig(config: unknown) {
     this.config = validate(config);
     this.syncTabs();
+    this.feed?.stop();
+    this.feed = undefined;
+    this.entryCache = undefined;
+    this.winRowCache.clear();
+    if (this.isConnected) this.startTicker();
     if (this.config.layout === "history") {
-      this.histState = [];
       if (this.config.mode === "log") this.filter = parseFilter(location.search);
-      if (this.isConnected && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
-      if (this._hass) void this.loadHistory();
-      else this.renderHistory();
+      this.startFeed();
+      this.renderHistory();
       return;
     }
     if (this.config.layout === "nav") {
@@ -591,8 +636,7 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     this.last = [];
-    this.histState = [];
-    if ((this.config.activity?.logs?.length || this.config.windows?.items.length) && this.isConnected && this.timer == null) this.timer = window.setInterval(() => this.renderHistory(), 60_000);
+    this.startFeed();
     this.stopForecast();
   }
 
@@ -602,28 +646,16 @@ class HomeGlassCard extends HTMLElement {
     if (!this.config || this.config.layout === "nav") return;
     if (this.config.layout === "history") {
       this.classList.toggle("dark", !!hass.themes?.darkMode); // the Caution glyph's amber differs per theme
-      const now = this.logsOf().map((l) => hass.states[l.entity]);
+      this.startFeed(); // new rows come from the stream, not from these state updates
       const st = this.config.status ? hass.states[this.config.status] : undefined;
-      if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {
-        this.histState = now;
-        this.statusState = st;
-        this.mergeCurrent(); // the new row now, so a reload that misses it keeps it
-        void this.loadHistory();
-      } else if (st !== this.statusState) {
-        this.statusState = st; // the device changed but its log hasn't (yet): redraw the status line only
+      if (st !== this.statusState) {
+        this.statusState = st; // the device changed: redraw the status line
         this.renderHistory();
       }
       return;
     }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected) this.startForecast();
-    if (this.config.layout === "home" && this.histIds().length) {
-      const logs = this.histIds().map((e) => hass.states[e]);
-      if (logs.length !== this.histState.length || logs.some((x, i) => x !== this.histState[i])) {
-        this.histState = logs;
-        this.mergeCurrent(); // the new row now, so a reload that misses it keeps it
-        void this.loadHistory(); // re-renders when the history arrives
-      }
-    }
+    if (this.config.layout === "home") this.startFeed();
     const dark = !!hass.themes?.darkMode;
     // redraw only when one of our own entities (or the theme mode) changed
     const now = [dark, ...watched(this.config).map((e) => hass.states[e])];
@@ -636,9 +668,9 @@ class HomeGlassCard extends HTMLElement {
 
   connectedCallback() {
     this.syncTabs();
-    // relative times and "waiting…" → "not applied" move with the clock
-    if ((this.config?.layout === "history" || this.config?.activity?.logs?.length || this.config?.windows?.items.length) && this.timer == null)
-      this.timer = window.setInterval(() => this.renderHistory(), 60_000);
+    this.startTicker();
+    document.addEventListener("visibilitychange", this.onVisible);
+    this.startFeed();
     window.addEventListener("location-changed", this.onLocation);
     window.addEventListener("popstate", this.onLocation);
     this.onLocation();
@@ -647,32 +679,50 @@ class HomeGlassCard extends HTMLElement {
 
   disconnectedCallback() {
     this.syncTabs();
-    if (this.timer != null) {
-      clearInterval(this.timer);
-      this.timer = undefined;
-    }
+    this.ticker?.stop();
+    this.ticker = undefined;
+    document.removeEventListener("visibilitychange", this.onVisible);
+    this.feed?.stop();
     window.removeEventListener("location-changed", this.onLocation);
     window.removeEventListener("popstate", this.onLocation);
     this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
     this.stopForecast();
   }
 
+  /** Relative times, durations and "waiting…" → "not applied" move with the clock: one minute-aligned ticker. */
+  private startTicker() {
+    const c = this.config;
+    const timed = c?.layout === "history" || !!c?.activity?.logs?.length || !!c?.windows?.items.length || !!c?.outdoor;
+    this.ticker?.stop();
+    this.ticker = timed ? new Ticker({ now: () => Date.now(), setTimeout: (f, ms) => window.setTimeout(f, ms), clearTimeout: (t) => window.clearTimeout(t as number), hidden: () => document.hidden }, this.onTick) : undefined;
+    this.ticker?.start();
+  }
+  private forecastRetry?: number;
   /** Today's high/low come from the weather entity's daily forecast (a subscription, not a state attribute). */
   private startForecast() {
     const conn = this._hass?.connection;
     if (!conn || !this.config?.weather) return;
     this.unsubscribe = conn
       .subscribeMessage(
-        (msg) => {
+        (msg: { forecast?: { temperature?: number; templow?: number }[] }) => {
           this.today = msg.forecast?.[0];
           if (this._hass) this.render(this._hass);
         },
         { type: "weather/subscribe_forecast", forecast_type: "daily", entity_id: this.config.weather },
       )
-      .catch(() => () => {});
+      .catch(() => {
+        // try again in a minute (the socket may have been closed while the app was in the background)
+        this.unsubscribe = undefined;
+        clearTimeout(this.forecastRetry);
+        this.forecastRetry = window.setTimeout(() => {
+          if (this.isConnected && this._hass && !this.unsubscribe) this.startForecast();
+        }, 60_000);
+        return () => {};
+      });
   }
 
   private stopForecast() {
+    clearTimeout(this.forecastRetry);
     void this.unsubscribe?.then((u) => u());
     this.unsubscribe = undefined;
   }
@@ -680,23 +730,20 @@ class HomeGlassCard extends HTMLElement {
   private render(hass: Hass) {
     const config = this.config!;
     if (config.layout === "home") {
-      // the dialog lives outside the re-rendered part, so a state update never closes an open sheet
-      if (!this.root.querySelector("#home")) {
-        this.root.innerHTML = `<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
-        this.wireSheet(this.root.querySelector<HTMLDialogElement>("dialog.sheet")!);
-      }
-      this.root.querySelector("#home")!.innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml());
+      // the dialog lives outside the redrawn part, so a state update never closes an open sheet; the redraw keeps the
+      // nodes that stay (focus, the VoiceOver cursor)
+      morphInto(this.frame(`<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}</style>`, "hm"), renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml()));
       return;
     }
     const rooms = view(config, hass.states);
-    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms
+    morphInto(this.frame(`<style>${css}</style>`, "rooms", false), `${rooms
       .map(
         (r) =>
           `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc(spoken(r.label))}"><div class="hd"><span class="nm">${esc(r.name)}</span>${header(
             r.header,
           )}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`,
       )
-      .join("")}</div>`;
+      .join("")}`);
   }
 
   getCardSize() {

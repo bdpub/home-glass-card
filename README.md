@@ -221,18 +221,30 @@ source}` on the Home layout: `level` is the one sensor that owns the level (its 
 hysteresis included; no attributes needed), `average` the 30-minute average sensor, `latest` the source sensor (the
 latest reading), `log` the level log (an `input_text` with
 `{"t":"lvl","from":…,"to":…,"avg":…,"now":…,"at":…}` rows; `missing` adds `"why"`, `"last"`), `source` the source in
-words for the Limits sheet (keep it in your own config). The panel: "Caution: PM2.5 above the WHO guideline" /
-"Warning: PM2.5 above the EU daily limit"; the row "Outside · PM2.5, 30-min average · 18 µg/m³" with "latest 21 ·
+words for the Limits sheet (keep it in your own config). The panel (v0.26.0-beta.3 words): "Caution: PM2.5 above 15, the
+WHO 24-hour guideline value" / "Warning: PM2.5 above 25, the EU daily limit value"; the row "Outside · PM2.5, 30-min average · 18 µg/m³" with "latest 21 ·
 average above 15 since 9:31 AM" (since the run of Caution-or-higher rows began; "at Warning since …" while the level
 is held under its limit); a row per window recorded open in the window buttons' words ("Open for at least 22 min ·
 found open 9:57 AM"), or "Windows · All recorded closed"; "Inside · PM2.5 within limits · 8 µg/m³ / highest: <room>"
 while every room is within limits. Missing: grey, "Outdoor reading missing since 9:12 AM" (the `last` of the log's newest row, when it is
 the one to `missing`; else no time), the window rows, no number. Order: by level, indoor first at the same level; the grey panel below every indoor panel. The head opens
 the Limits sheet: WHO 24-hour guideline 15, EU daily limit 25 (Directive 2024/2881, from 2030), each applied here to a
-30-minute average. Activity (a log with `type: outdoor`, room e.g. "Outside"): quiet rows "Caution: PM2.5 above the
-WHO guideline · 30-min average 16", "Back within limits · 30-min average 13", "Outdoor reading missing since …"; the
-left-open push's `why: smoky` reads "Outdoor PM2.5 above the EU daily limit · 30-min average 26" (with the nudge
+30-minute average. Activity (a log with `type: outdoor`, room e.g. "Outside"): quiet rows "Caution: PM2.5 above 15, the
+WHO 24-hour guideline value · 30-min average 16", "Back within limits · 30-min average 13", "Outdoor reading missing since …"; the
+left-open push's `why: smoky` reads "Outdoor PM2.5 above 25, the EU daily limit value · 30-min average 26" (with the nudge
 row's `avg`). VoiceOver hears the level first and one spoken form ("PM 2.5", "30-minute", minutes).
+
+A level sensor that is `unavailable` for 5 min, or gone, is never read as "fine": a grey "Outdoor level not known
+(since …)" panel with the window rows. "Inside · PM2.5 within limits" only while every room's PM2.5 has a value.
+
+**How the card updates** (v0.26.0-beta.3). The logs' rows come from one `history/stream` subscription (as Home
+Assistant's history card), not a re-query: rows written milliseconds apart arrive together once the recorder has
+committed them; on reconnect (the app back from the background) a fresh stream replaces the rows, which stay on
+screen meanwhile; on an error they are kept and the stream retried. Each row is parsed once. Redraws change only what
+differs (no `innerHTML` swap), so focus and the VoiceOver cursor stay; the open Windows sheet redraws only when its own
+helpers, logs or state change. One ticker, aligned to the minute, paused while the page is hidden, ticks at once when
+it is shown again. An announcement is spoken once (cleared, then set on the next frame, so a repeat is spoken too). A
+correction says "Recorded" once Home Assistant has run the script; Undo appears when its rows arrive.
 
 **The story behind a row** (v0.25.0-beta.4). Tapping a purifier's row (or an air row) opens the whole episode it
 belongs to, oldest first, the tapped step marked "This row". A story belongs to one purifier: it starts at its first

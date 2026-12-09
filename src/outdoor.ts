@@ -4,7 +4,7 @@
 // of every level, hysteresis and "missing" included; the card never works a level out itself.
 // Order on Home (home-layout.ts): by level, indoor first at the same level (owner decision 2); the grey "missing"
 // panel below every indoor panel; no panel at ok or unknown.
-import type { CardConfig, Problem } from "./model";
+import { type CardConfig, type Problem, readingLevel } from "./model";
 import type { RawState } from "./history";
 import { type WinState, stateText } from "./windows";
 import { chem, clock, esc } from "./util";
@@ -26,15 +26,24 @@ export interface OutdoorView {
   latest?: number;
   since?: number; // ms: when the average went above this level's limit (the log's lvl rows)
   last?: number; // ms: the newest sample (missing)
-  inside?: { value: number; where: string }; // only when every room's PM2.5 is within limits
+  inside?: { value: number; where: string }; // only when every room's PM2.5 has a value within limits
   windows?: WinState[]; // undefined: windows not configured
   source?: string;
+  // the level sensor itself is unavailable or gone (a broken helper never reads as "fine"); `last`: since when
+  gone?: boolean;
 }
 
-const WORDS: Record<"caution" | "warning", { word: string; what: string; limit: number }> = {
-  caution: { word: "Caution", what: "PM2.5 above the WHO guideline", limit: 15 },
-  warning: { word: "Warning", what: "PM2.5 above the EU daily limit", limit: 25 },
+/**
+ * The panel's words for a level; the same in Activity and the push's row. "Above 15, the WHO 24-hour guideline value":
+ * the number first, and what it is (a 24-hour value, applied here to a 30-minute average; the Limits sheet says so).
+ */
+export const OUT_WORDS: Record<"caution" | "warning", { word: string; what: string; limit: number }> = {
+  caution: { word: "Caution", what: "PM2.5 above 15, the WHO 24-hour guideline value", limit: 15 },
+  warning: { word: "Warning", what: "PM2.5 above 25, the EU daily limit value", limit: 25 },
 };
+const WORDS = OUT_WORDS;
+/** How long the level sensor may be unavailable before the panel says so (a restart's few seconds stay quiet). */
+export const GONE_AFTER = 5 * 60_000;
 const UNIT = "µg/m³";
 const SPOKEN_UNIT = "micrograms per cubic metre";
 const r0 = (x: number) => String(Math.round(x));
@@ -95,23 +104,33 @@ export function missingSince(rows: RawState[]): number | undefined {
   return last;
 }
 
-/** The panel's facts from Home Assistant, or undefined (no panel: ok, unknown, not configured). */
+/**
+ * The panel's facts from Home Assistant, or undefined (no panel: ok, unknown, not configured). A level sensor that is
+ * unavailable, or gone, for GONE_AFTER shows a grey "Outdoor level not known" panel (`goneSince`: when the card first
+ * saw it gone, as a gone entity has no time of its own).
+ */
 export function outdoorView(
   config: CardConfig,
-  states: Record<string, { state: string; attributes?: Record<string, unknown> } | undefined>,
+  states: Record<string, { state: string; attributes?: Record<string, unknown>; last_changed?: string } | undefined>,
   log: RawState[],
   windows: WinState[] | undefined,
+  now = Date.now(),
+  goneSince?: number,
 ): OutdoorView | undefined {
   const c = config.outdoor;
   if (!c) return undefined;
   const lv = states[c.level];
   const level = lv?.state;
+  if (lv === undefined || level === "unavailable") {
+    const since = lv ? Date.parse(lv.last_changed ?? "") : goneSince;
+    if (since === undefined || Number.isNaN(since) || now - since < GONE_AFTER) return undefined;
+    return { name: c.name ?? "Outside air", level: "missing", gone: true, last: lv ? since : undefined, windows, source: c.source };
+  }
   if (level !== "caution" && level !== "warning" && level !== "missing") return undefined;
-  const pm = config.rooms
-    .map((r) => ({ where: r.name, value: num(r.pm25 ? states[r.pm25]?.state : undefined) }))
-    .filter((x): x is { where: string; value: number } => x.value !== undefined)
-    .sort((x, y) => y.value - x.value);
-  const top = pm[0];
+  // "Inside: within limits" only when every room with a PM2.5 sensor has a value and it is within limits
+  const pm = config.rooms.filter((r) => r.pm25).map((r) => ({ where: r.name, value: num(states[r.pm25!]?.state) }));
+  const known = pm.every((x) => x.value !== undefined) ? (pm as { where: string; value: number }[]).sort((x, y) => y.value - x.value) : [];
+  const top = known.length && known.every((x) => readingLevel("pm25", x.value) === "ok") ? known[0] : undefined;
   return {
     name: c.name ?? "Outside air",
     level,
@@ -121,7 +140,7 @@ export function outdoorView(
     since: level === "missing" ? undefined : levelSince(log, level),
     last: level === "missing" ? missingSince(log) : undefined,
     // the Air panel has an inside PM2.5 above its limit; this row is only for "inside is fine"
-    inside: top && top.value < 15 ? top : undefined,
+    inside: top,
     windows,
     source: c.source,
   };
@@ -156,10 +175,12 @@ export function outdoorPanel(o: OutdoorView, now: number): string {
         : `<button class="pr" data-go="sheet:windows" aria-label="Windows, all recorded closed. Opens the window buttons"><span class="pw">Windows</span><span class="pk">All recorded closed</span><span class="pv"></span></button>`;
 
   if (o.level === "missing") {
-    // grey, no old number (decision 5); not a button: no limit was crossed
+    // grey, no old number (decision 5); not a button: no limit was crossed. A broken level sensor says so, in words
+    // and with its own icon: it is not the station that is quiet.
     const since = o.last !== undefined ? ` since ${clock(o.last)}` : "";
-    const head = `<div class="ph" role="heading" aria-level="2" aria-label="${esc(`Outdoor reading missing${since}: ${o.name}.`)}"><span class="ic"><ha-icon icon="mdi:wifi-off"></ha-icon></span><span class="tx grow"><span class="tn">${esc(o.name)}</span><span class="ts say"><span class="strong">Outdoor reading missing</span>${nb(esc(since))}</span></span></div>`;
-    return `<div class="panel full offline out">${head}${winHtml ? `<div class="pt">${winHtml}</div>` : ""}</div>`;
+    const what = o.gone ? "Outdoor level not known" : "Outdoor reading missing";
+    const head = `<div class="ph" role="heading" aria-level="2" aria-label="${esc(`${what}${since}: ${o.name}.`)}"><span class="ic"><ha-icon icon="${o.gone ? "mdi:help-circle-outline" : "mdi:wifi-off"}"></ha-icon></span><span class="tx grow"><span class="tn">${esc(o.name)}</span><span class="ts say"><span class="strong">${what}</span>${nb(esc(since))}</span></span></div>`;
+    return `<div class="panel full offline out" data-key="outdoor">${head}${winHtml ? `<div class="pt">${winHtml}</div>` : ""}</div>`;
   }
 
   const w = WORDS[o.level];
@@ -175,7 +196,7 @@ export function outdoorPanel(o: OutdoorView, now: number): string {
   const inside = o.inside
     ? `<div class="pr" role="text" aria-label="${esc(`Inside, PM 2.5 within limits, ${r0(o.inside.value)} ${SPOKEN_UNIT}, highest ${o.inside.where}`)}"><span class="pw">Inside</span><span class="pk">${chem("PM2.5 within limits")}</span><span class="pv">${r0(o.inside.value)}<small>${UNIT}</small></span><span class="pc">highest: ${esc(o.inside.where)}</span></div>`
     : "";
-  return `<div class="panel full ${o.level} out">${head}<div class="pt">${outside}${winHtml}${inside}</div></div>`;
+  return `<div class="panel full ${o.level} out" data-key="outdoor">${head}<div class="pt">${outside}${winHtml}${inside}</div></div>`;
 }
 
 const SRC_WHO = "https://www.who.int/publications/i/item/9789240034228";

@@ -536,7 +536,7 @@ function statusPanel(v, statusGo) {
     }
     if (hidden)
       body += `<button class="pr more" data-go="${statusGo}"><span class="pw">+${hidden} more</span><span class="pk">on the Air screen</span></button>`;
-    return { sev, html: `<div class="panel full ${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>` };
+    return { sev, html: `<div class="panel full ${sev}" data-key="air-${sev}">${head}${body ? `<div class="pt">${body}</div>` : ""}</div>` };
   });
 }
 function panels(v, statusGo, outdoor) {
@@ -559,7 +559,7 @@ function systemPanel(v) {
       const label = `${word}: ${p.what} ${p.value}${p.unit}${p.limit.note ? `. ${p.limit.note}` : ""}`;
       return `<div class="pr" role="text" aria-label="${esc(label)}"><span class="pw">${esc(p.what)}</span><span class="pk">${esc(p.limit.note ?? "")}</span><span class="pv">${esc(p.value)}${p.unit ? `<small>${esc(p.unit)}</small>` : ""}</span></div>`;
     }).join("");
-    return `<div class="panel full ${sev}">${head}<div class="pt">${body}</div></div>`;
+    return `<div class="panel full ${sev}" data-key="system-${sev}">${head}<div class="pt">${body}</div></div>`;
   }).join("");
 }
 function rowLabel(p) {
@@ -591,7 +591,7 @@ function renderSheet(v, statusGo = "", outdoor = []) {
 }
 var flagged = (r) => !!r && (r.level === "caution" || r.level === "warning");
 function roomsBlock(v) {
-  return `<div class="rooms full">${v.rooms.map((r) => {
+  return `<div class="rooms full" data-key="rooms">${v.rooms.map((r) => {
     const t = r.temperature;
     const h = r.humidity;
     const label = [r.name, t && `${t.value} ${t.unit}${t.word ? " " + t.word : ""}`, h && `humidity ${h.value} %${h.word ? " " + h.word : ""}`].filter(Boolean).join(", ");
@@ -937,10 +937,12 @@ var windowsCss = `
 `;
 
 // src/outdoor.ts
-var WORDS2 = {
-  caution: { word: "Caution", what: "PM2.5 above the WHO guideline", limit: 15 },
-  warning: { word: "Warning", what: "PM2.5 above the EU daily limit", limit: 25 }
+var OUT_WORDS = {
+  caution: { word: "Caution", what: "PM2.5 above 15, the WHO 24-hour guideline value", limit: 15 },
+  warning: { word: "Warning", what: "PM2.5 above 25, the EU daily limit value", limit: 25 }
 };
+var WORDS2 = OUT_WORDS;
+var GONE_AFTER = 5 * 60000;
 var UNIT = "µg/m³";
 var SPOKEN_UNIT = "micrograms per cubic metre";
 var r0 = (x) => String(Math.round(x));
@@ -983,16 +985,23 @@ function missingSince(rows) {
   }
   return last;
 }
-function outdoorView(config, states, log, windows) {
+function outdoorView(config, states, log, windows, now = Date.now(), goneSince) {
   const c = config.outdoor;
   if (!c)
     return;
   const lv = states[c.level];
   const level = lv?.state;
+  if (lv === undefined || level === "unavailable") {
+    const since = lv ? Date.parse(lv.last_changed ?? "") : goneSince;
+    if (since === undefined || Number.isNaN(since) || now - since < GONE_AFTER)
+      return;
+    return { name: c.name ?? "Outside air", level: "missing", gone: true, last: lv ? since : undefined, windows, source: c.source };
+  }
   if (level !== "caution" && level !== "warning" && level !== "missing")
     return;
-  const pm = config.rooms.map((r) => ({ where: r.name, value: num(r.pm25 ? states[r.pm25]?.state : undefined) })).filter((x) => x.value !== undefined).sort((x, y) => y.value - x.value);
-  const top = pm[0];
+  const pm = config.rooms.filter((r) => r.pm25).map((r) => ({ where: r.name, value: num(states[r.pm25]?.state) }));
+  const known = pm.every((x) => x.value !== undefined) ? pm.sort((x, y) => y.value - x.value) : [];
+  const top = known.length && known.every((x) => readingLevel("pm25", x.value) === "ok") ? known[0] : undefined;
   return {
     name: c.name ?? "Outside air",
     level,
@@ -1000,7 +1009,7 @@ function outdoorView(config, states, log, windows) {
     latest: level === "missing" || !c.latest ? undefined : num(states[c.latest]?.state),
     since: level === "missing" ? undefined : levelSince(log, level),
     last: level === "missing" ? missingSince(log) : undefined,
-    inside: top && top.value < 15 ? top : undefined,
+    inside: top,
     windows,
     source: c.source
   };
@@ -1024,8 +1033,9 @@ function outdoorPanel(o, now) {
   const winHtml = o.windows === undefined ? "" : open.length ? open.map((s) => winRow(s, now)).join("") : `<button class="pr" data-go="sheet:windows" aria-label="Windows, all recorded closed. Opens the window buttons"><span class="pw">Windows</span><span class="pk">All recorded closed</span><span class="pv"></span></button>`;
   if (o.level === "missing") {
     const since = o.last !== undefined ? ` since ${clock(o.last)}` : "";
-    const head = `<div class="ph" role="heading" aria-level="2" aria-label="${esc(`Outdoor reading missing${since}: ${o.name}.`)}"><span class="ic"><ha-icon icon="mdi:wifi-off"></ha-icon></span><span class="tx grow"><span class="tn">${esc(o.name)}</span><span class="ts say"><span class="strong">Outdoor reading missing</span>${nb(esc(since))}</span></span></div>`;
-    return `<div class="panel full offline out">${head}${winHtml ? `<div class="pt">${winHtml}</div>` : ""}</div>`;
+    const what = o.gone ? "Outdoor level not known" : "Outdoor reading missing";
+    const head = `<div class="ph" role="heading" aria-level="2" aria-label="${esc(`${what}${since}: ${o.name}.`)}"><span class="ic"><ha-icon icon="${o.gone ? "mdi:help-circle-outline" : "mdi:wifi-off"}"></ha-icon></span><span class="tx grow"><span class="tn">${esc(o.name)}</span><span class="ts say"><span class="strong">${what}</span>${nb(esc(since))}</span></span></div>`;
+    return `<div class="panel full offline out" data-key="outdoor">${head}${winHtml ? `<div class="pt">${winHtml}</div>` : ""}</div>`;
   }
   const w = WORDS2[o.level];
   const avg = o.avg !== undefined ? r0(o.avg) : "";
@@ -1037,7 +1047,7 @@ function outdoorPanel(o, now) {
   const outSpoken = sayOut(`${w.word}: Outside, PM2.5 30-minute average ${avg || "not known"}${sub ? `, ${sub.replace(/ · /g, ", ")}` : ""}`);
   const outside = `<div class="pr" role="text" aria-label="${esc(outSpoken)}"><span class="pw">Outside</span><span class="pk">${chem("PM2.5, 30-min average")}</span><span class="pv">${esc(avg || "–")}${avg ? `<small>${UNIT}</small>` : ""}</span>${sub ? `<span class="pc">${nb(esc(sub))}</span>` : ""}</div>`;
   const inside = o.inside ? `<div class="pr" role="text" aria-label="${esc(`Inside, PM 2.5 within limits, ${r0(o.inside.value)} ${SPOKEN_UNIT}, highest ${o.inside.where}`)}"><span class="pw">Inside</span><span class="pk">${chem("PM2.5 within limits")}</span><span class="pv">${r0(o.inside.value)}<small>${UNIT}</small></span><span class="pc">highest: ${esc(o.inside.where)}</span></div>` : "";
-  return `<div class="panel full ${o.level} out">${head}<div class="pt">${outside}${winHtml}${inside}</div></div>`;
+  return `<div class="panel full ${o.level} out" data-key="outdoor">${head}<div class="pt">${outside}${winHtml}${inside}</div></div>`;
 }
 var SRC_WHO = "https://www.who.int/publications/i/item/9789240034228";
 var SRC_EU = "https://eur-lex.europa.eu/eli/dir/2024/2881/oj";
@@ -1505,11 +1515,11 @@ var obsDetail = (o) => o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.w
 function describe(i) {
   if (i.kind === "lvl") {
     const e = i.entry;
-    const what = e.to === "caution" ? "Caution: PM2.5 above the WHO guideline" : e.to === "warning" ? "Warning: PM2.5 above the EU daily limit" : e.to === "missing" ? `Outdoor reading missing${e.last !== undefined ? ` since ${clock(e.last)}` : ""}` : "Back within limits";
+    const what = e.to === "caution" || e.to === "warning" ? `${OUT_WORDS[e.to].word}: ${OUT_WORDS[e.to].what}` : e.to === "missing" ? `Outdoor reading missing${e.last !== undefined ? ` since ${clock(e.last)}` : ""}` : "Back within limits";
     return { tone: "normal", flag: "", what, cause: { kind: "other", label: "", text: e.avg !== undefined && e.to !== "missing" ? `30-min average ${Math.round(e.avg)}` : "" }, by: "", note: "", time: e.time, source: e.source };
   }
   if (i.kind === "nudge") {
-    const why = { smoky: `Outdoor PM2.5 above the EU daily limit${i.entry.avg !== undefined ? ` · 30-min average ${Math.round(i.entry.avg)}` : ""}`, cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
+    const why = { smoky: `Outdoor ${OUT_WORDS.warning.what}${i.entry.avg !== undefined ? ` · 30-min average ${Math.round(i.entry.avg)}` : ""}`, cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
     const e = i.entry;
     const open = e.since !== undefined ? ` ${i.found ? "at least " : ""}${duration(e.time - e.since)}` : e.min ? ` ${duration(e.min * 60000)} or more` : "";
     return { tone: "normal", flag: "", what: `Reminder sent: Window open${open}`, cause: { kind: "other", label: "", text: why[e.why] ?? "" }, by: "", note: "", time: e.time, source: e.source };
@@ -1758,7 +1768,10 @@ function renderHistoryButton(items, now, name, go, status, metaOf = noMeta) {
   }
   return `<button class="hb ${r?.tone ?? ""}${r?.level === "caution" ? " caution" : ""}" data-go="${esc(go)}" aria-label="${esc(label)}"><span class="ic"><ha-icon icon="${r?.tone === "alert" ? "mdi:alert-outline" : r?.level === "caution" ? "mdi:alert-circle-outline" : "mdi:history"}"></ha-icon></span><span class="tx">${body}</span></button>`;
 }
-var itemKey = (i) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
+var itemKey = (i) => {
+  const e = i.kind === "run" ? i.members[0] ?? i.entry : i.entry;
+  return `${e.source ?? ""}|${e.time}|${i.kind}`;
+};
 function tierOf(i, m, r = describe(i)) {
   if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || i.kind === "lvl" || r.tone === "unconfirmed")
     return "quiet";
@@ -1915,7 +1928,8 @@ function renderRows(items, now, metaOf, title, withRoom = true) {
   for (const i of items.filter(isShown)) {
     const d = dayHeading(describe(i).time, now);
     if (d !== last) {
-      html += `${last ? "</ol>" : ""}<h3>${esc(d)}</h3><ol>`;
+      const day = new Date(describe(i).time).toDateString();
+      html += `${last ? "</ol>" : ""}<h3 data-key="h ${esc(day)}">${esc(d)}</h3><ol data-key="o ${esc(day)}">`;
       last = d;
     }
     html += renderRow(i, metaOf(i), withRoom);
@@ -2793,6 +2807,322 @@ function renderResults(all, now, f, rooms, metaOf, days = 10) {
   return res + renderRows(items, now, metaOf, "Activity", !f.room);
 }
 
+// src/feed.ts
+var at = (r) => r.lc ?? r.lu ?? 0;
+
+class LogBuffer {
+  rows = {};
+  version = 0;
+  ver = {};
+  start;
+  fresh = true;
+  begin() {
+    this.fresh = true;
+  }
+  apply(msg, entities) {
+    const st = msg.states ?? {};
+    if (this.fresh) {
+      this.fresh = false;
+      if (typeof msg.start_time === "number")
+        this.start = msg.start_time * 1000;
+      for (const e of entities) {
+        this.rows[e] = [...st[e] ?? []].sort((a, b) => at(a) - at(b));
+        this.ver[e] = (this.ver[e] ?? 0) + 1;
+      }
+    } else
+      for (const [e, add] of Object.entries(st)) {
+        const rows = this.rows[e] ??= [];
+        let changed = false;
+        for (const r of add) {
+          let i = rows.length;
+          while (i > 0 && at(rows[i - 1]) > at(r))
+            i--;
+          if (rows.slice(Math.max(0, i - 3), Math.min(rows.length, i + 3)).some((x) => x.s === r.s && at(x) === at(r)))
+            continue;
+          rows.splice(i, 0, r);
+          changed = true;
+        }
+        if (changed)
+          this.ver[e] = (this.ver[e] ?? 0) + 1;
+      }
+    this.version++;
+  }
+  trim(startMs) {
+    let any = false;
+    for (const [e, rows] of Object.entries(this.rows)) {
+      const t = (r) => (r.lc ?? r.lu ?? 0) * 1000;
+      let i = 0;
+      while (i + 1 < rows.length && t(rows[i + 1]) <= startMs)
+        i++;
+      if (i > 0) {
+        this.rows[e] = rows.slice(i);
+        this.ver[e] = (this.ver[e] ?? 0) + 1;
+        any = true;
+      }
+    }
+    this.start = startMs;
+    if (any)
+      this.version++;
+  }
+}
+
+class HistoryFeed {
+  env;
+  windowMs;
+  changed;
+  retryMs;
+  buf = new LogBuffer;
+  unsub;
+  retry;
+  conn;
+  ids = [];
+  gen = 0;
+  constructor(env, windowMs, changed, retryMs = 30000) {
+    this.env = env;
+    this.windowMs = windowMs;
+    this.changed = changed;
+    this.retryMs = retryMs;
+  }
+  onReady = () => this.subscribe();
+  start(conn, ids) {
+    if (this.conn === conn && this.ids.join("|") === ids.join("|") && this.unsub)
+      return;
+    this.stop();
+    this.conn = conn;
+    this.ids = ids;
+    conn.addEventListener?.("ready", this.onReady);
+    this.subscribe();
+  }
+  stop() {
+    this.env.clearTimeout(this.retry);
+    this.retry = undefined;
+    this.conn?.removeEventListener?.("ready", this.onReady);
+    this.unsub?.then((u) => u?.());
+    this.unsub = undefined;
+    this.conn = undefined;
+    this.gen++;
+  }
+  subscribe() {
+    const conn = this.conn;
+    if (!conn || !this.ids.length)
+      return;
+    this.unsub?.then((u) => u?.());
+    this.env.clearTimeout(this.retry);
+    const gen = ++this.gen;
+    const ids = this.ids;
+    this.buf.begin();
+    this.unsub = conn.subscribeMessage((msg) => {
+      if (gen !== this.gen)
+        return;
+      this.buf.apply(msg, ids);
+      this.changed();
+    }, {
+      type: "history/stream",
+      entity_ids: ids,
+      start_time: new Date(this.env.now() - this.windowMs).toISOString(),
+      include_start_time_state: true,
+      significant_changes_only: false,
+      minimal_response: true,
+      no_attributes: true
+    }, { resubscribe: false }).catch(() => {
+      if (gen === this.gen)
+        this.retry = this.env.setTimeout(() => this.subscribe(), this.retryMs);
+      return;
+    });
+  }
+  trim() {
+    this.buf.trim(this.env.now() - this.windowMs);
+  }
+}
+var toNextMinute = (now) => 60000 - now % 60000 + 20;
+
+class Ticker {
+  env;
+  tick;
+  t;
+  shown = -1;
+  constructor(env, tick) {
+    this.env = env;
+    this.tick = tick;
+  }
+  start() {
+    this.stop();
+    this.shown = Math.floor(this.env.now() / 60000);
+    this.schedule();
+  }
+  stop() {
+    this.env.clearTimeout(this.t);
+    this.t = undefined;
+  }
+  schedule() {
+    this.t = this.env.setTimeout(() => {
+      if (!this.env.hidden())
+        this.run();
+      this.schedule();
+    }, toNextMinute(this.env.now()));
+  }
+  run() {
+    this.shown = Math.floor(this.env.now() / 60000);
+    this.tick();
+  }
+  visible() {
+    if (this.t === undefined)
+      return;
+    if (Math.floor(this.env.now() / 60000) !== this.shown)
+      this.run();
+    this.stop();
+    this.schedule();
+  }
+}
+function announce(live, text, nextFrame) {
+  live.textContent = "";
+  nextFrame(() => {
+    live.textContent = text;
+  });
+}
+
+// src/morph.ts
+var el = (n) => n.nodeType === 1;
+var ownKey = (n) => el(n) ? n.getAttribute("data-key") || n.getAttribute("data-go") || n.getAttribute("id") || null : null;
+function keyOf(n) {
+  const k = ownKey(n);
+  if (k !== null || !el(n) || n.nodeName.includes("-"))
+    return k;
+  let c = n.firstChild;
+  while (c && c.nodeType !== 1)
+    c = c.nextSibling;
+  const ck = c ? ownKey(c) : null;
+  return ck === null ? null : "^" + ck;
+}
+var same2 = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName;
+var focused = (n) => n.getRootNode?.()?.activeElement === n;
+function patch(a, b) {
+  if (!el(a) || !el(b)) {
+    if (a.nodeValue !== b.nodeValue)
+      a.nodeValue = b.nodeValue;
+    return;
+  }
+  if (a.hasAttribute("data-keep"))
+    return;
+  const want = new Map(Array.from(b.attributes, (x) => [x.name, x.value]));
+  for (const x of Array.from(a.attributes))
+    if (!want.has(x.name))
+      a.removeAttribute(x.name);
+  for (const [k, v] of want)
+    if (a.getAttribute(k) !== v)
+      a.setAttribute(k, v);
+  if (a.nodeName.includes("-"))
+    return;
+  morphChildren(a, b);
+  const f = a;
+  if ((a.nodeName === "INPUT" || a.nodeName === "TEXTAREA") && !focused(a)) {
+    const v = b.getAttribute("value") ?? (a.nodeName === "TEXTAREA" ? b.value ?? "" : "");
+    if (f.value !== v)
+      f.value = v;
+    if (a.nodeName === "INPUT" && f.checked !== b.hasAttribute("checked"))
+      f.checked = b.hasAttribute("checked");
+  } else if (a.nodeName === "OPTION") {
+    if (f.selected !== b.hasAttribute("selected"))
+      f.selected = b.hasAttribute("selected");
+  }
+}
+function move(parent, n, ref) {
+  const p = parent;
+  if (typeof p.moveBefore === "function")
+    try {
+      p.moveBefore(n, ref);
+      return;
+    } catch {}
+  parent.insertBefore(n, ref);
+}
+function lis(xs) {
+  const tails = [];
+  const prev = new Array(xs.length).fill(-1);
+  for (let i = 0;i < xs.length; i++) {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = lo + hi >> 1;
+      if (xs[tails[mid]] < xs[i])
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+    if (lo > 0)
+      prev[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const keep = new Set;
+  for (let i = tails.length ? tails[tails.length - 1] : -1;i >= 0; i = prev[i])
+    keep.add(i);
+  return keep;
+}
+function morphChildren(from, to) {
+  const olds = Array.from(from.childNodes);
+  const index = new Map(olds.map((n, i) => [n, i]));
+  const keyed = new Map;
+  const unkeyed = [];
+  for (const n of olds) {
+    const k = keyOf(n);
+    if (k !== null)
+      keyed.set(k, [...keyed.get(k) ?? [], n]);
+    else
+      unkeyed.push(n);
+  }
+  const news = Array.from(to.childNodes);
+  const used = new Set;
+  let u = 0;
+  const match = news.map((nt) => {
+    const k = keyOf(nt);
+    if (k !== null) {
+      const q = keyed.get(k);
+      const m = q?.find((x) => !used.has(x) && same2(x, nt));
+      if (m)
+        used.add(m);
+      return m ?? null;
+    }
+    for (let j = u;j < unkeyed.length; j++)
+      if (!used.has(unkeyed[j]) && same2(unkeyed[j], nt)) {
+        used.add(unkeyed[j]);
+        u = j + 1;
+        return unkeyed[j];
+      }
+    return null;
+  });
+  for (const n of olds)
+    if (!used.has(n))
+      from.removeChild(n);
+  const pos = match.map((m) => m ? index.get(m) : -1);
+  const at = [];
+  pos.forEach((p, i) => p >= 0 && at.push(i));
+  const stay = new Set([...lis(at.map((i) => pos[i]))].map((j) => at[j]));
+  let ref = null;
+  for (let i = news.length - 1;i >= 0; i--) {
+    const m = match[i];
+    if (m) {
+      if (!stay.has(i))
+        move(from, m, ref);
+      patch(m, news[i]);
+      ref = m;
+    } else {
+      from.insertBefore(news[i], ref);
+      ref = news[i];
+    }
+  }
+}
+function morphInto(target, html) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  morphChildren(target, t.content);
+}
+function morphElement(target, html) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  const b = t.content.firstElementChild;
+  if (b)
+    patch(target, b);
+}
+
 // src/home-glass-card.ts
 var css = `
   :host {
@@ -2980,20 +3310,18 @@ class HomeGlassCard extends HTMLElement {
     const out = this.root.querySelector(".out");
     const results = renderResults(this.historyItems(), Date.now(), this.filter, this.rooms(), this.metaOf(), Math.round((c.hours ?? 240) / 24));
     if (!out || redrawControls) {
-      const focused = this.root.activeElement;
-      const key = focused?.dataset?.f;
-      this.root.innerHTML = `<style>${activityCss}${sheetCss}${eventSheetCss}${storyCss}</style><div class="gl">${renderControls(this.filter, this.rooms())}<div class="out">${results}</div></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
-      this.wireSheet(this.root.querySelector("dialog.sheet"));
-      if (key)
+      const key = this.root.activeElement?.dataset?.f;
+      morphInto(this.frame(`<style>${activityCss}${sheetCss}${eventSheetCss}${storyCss}</style>`, "gl"), `${renderControls(this.filter, this.rooms())}<div class="out">${results}</div>`);
+      if (key && !this.root.activeElement)
         this.root.querySelector(`[data-f="${key}"]`)?.focus();
     } else
-      out.innerHTML = results;
+      morphInto(out, results);
   }
   opener;
   openerGo;
   storyCache;
   stories(entries, items, now) {
-    const key = [this.histStart, Math.floor(now / 60000), entries.length, ...this.logsOf().map((l) => this.hist[l.entity]?.at(-1)?.lc ?? "")].join("|");
+    const key = [this.histStart, Math.floor(now / 60000), entries.length, this.feed?.buf.version ?? 0].join("|");
     if (this.storyCache?.key !== key)
       this.storyCache = { key, stories: buildStories(entries, items, this.metaOf(), now, this.histStart, { days: Math.round((this.config?.hours ?? 240) / 24) }) };
     return this.storyCache.stories;
@@ -3006,30 +3334,48 @@ class HomeGlassCard extends HTMLElement {
     const h = this._hass;
     if (!w || !h)
       return [];
-    return w.items.map((c) => windowState(c, h.states[c.entity]?.state, parseWinRows(c.log ? this.hist[c.log] ?? [] : []), now, h.user?.name ?? ""));
+    return w.items.map((c) => windowState(c, h.states[c.entity]?.state, this.winRows(c.log), now, h.user?.name ?? ""));
+  }
+  winRowCache = new Map;
+  winRows(log) {
+    if (!log)
+      return [];
+    const v = this.feed?.buf.ver[log] ?? -1;
+    const c = this.winRowCache.get(log);
+    if (c && c.v === v)
+      return c.rows;
+    const rows = parseWinRows(this.hist[log] ?? []);
+    this.winRowCache.set(log, { v, rows });
+    return rows;
   }
   refreshWindows(focus) {
     const d = this.root.querySelector("dialog.sheet");
     if (!d?.open || this.sheetKind !== "windows")
       return;
-    const top = d.querySelector(".shb")?.scrollTop ?? 0;
-    const had = focus ?? this.root.activeElement?.dataset?.go;
+    this.winKey = this.windowsKey();
+    const had = this.root.activeElement?.dataset?.go;
     const sh = d.querySelector(".wsh");
     if (sh)
-      sh.outerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now());
+      morphElement(sh, renderWindowsSheet(this.windowStates(), this.winUi, Date.now()));
     else
       d.innerHTML = renderWindowsSheet(this.windowStates(), this.winUi, Date.now()) + WIN_LIVE;
     if (this.winUi.announce) {
       const live = d.querySelector(".wlive");
       if (live)
-        live.textContent = this.winUi.announce;
+        announce(live, this.winUi.announce, (fn) => requestAnimationFrame(fn));
       this.winUi.announce = undefined;
     }
-    const b = d.querySelector(".shb");
-    if (b)
-      b.scrollTop = top;
-    const f = focus === "#sl-t" ? d.querySelector("#sl-t") : had ? d.querySelector(`[data-go="${CSS.escape(had)}"]`) : null;
-    f?.focus();
+    const want = focus === "#sl-t" ? d.querySelector("#sl-t") : focus ? d.querySelector(`[data-go="${CSS.escape(focus)}"]`) : null;
+    const active = this.root.activeElement;
+    if (want && want !== active)
+      want.focus();
+    else if (!want && (!active || !active.isConnected) && had)
+      d.querySelector(`[data-go="${CSS.escape(had)}"]`)?.focus();
+  }
+  winKey = [];
+  windowsKey() {
+    const items = this.config?.windows?.items ?? [];
+    return [this.winUi, Math.floor(Date.now() / 60000), ...items.flatMap((c) => [this._hass?.states[c.entity], c.log ? this.feed?.buf.ver[c.log] ?? -1 : -1])];
   }
   onWindow(kind, arg) {
     const h = this._hass;
@@ -3041,7 +3387,7 @@ class HomeGlassCard extends HTMLElement {
     const byId = (id) => states.find((s) => s.cfg.id === id);
     const had = (id) => {
       const log = w.items.find((x) => x.id === id)?.log;
-      return rowsBefore(parseWinRows(log ? this.hist[log] ?? [] : []));
+      return rowsBefore(this.winRows(log));
     };
     const fix = (id, what, of) => Promise.resolve(h.callService?.(script, service, { window: id, fix: what, ...of !== undefined ? { of } : {} }));
     const failAfter = (id, focus) => {
@@ -3111,7 +3457,15 @@ class HomeGlassCard extends HTMLElement {
         const a = fixAnnounce(s, what);
         this.winUi = { status: { id, kind: "saving", text: "Saving…", since: Date.now(), want: rowsWritten(what), before: had(id), done: a.status, say: a.announce } };
         failAfter(id, "win-fix:open");
-        fix(id, what).catch(() => {
+        fix(id, what).then(() => {
+          const st = this.winUi.status;
+          if (st?.id !== id || st.kind !== "saving")
+            return;
+          clearTimeout(this.winTimer);
+          this.winUi = { status: { ...st, kind: "saved", text: st.done ?? "Recorded" }, announce: st.say };
+          this.winUndoRow();
+          this.refreshWindows();
+        }, () => {
           if (this.winUi.status?.id !== id || this.winUi.status.kind !== "saving")
             return;
           clearTimeout(this.winTimer);
@@ -3132,6 +3486,9 @@ class HomeGlassCard extends HTMLElement {
       }
     }
     this.winUndoRow();
+    const k = this.windowsKey();
+    if (k.length === this.winKey.length && k.every((x, i) => x === this.winKey[i]))
+      return;
     this.refreshWindows();
   }
   winUndoRow() {
@@ -3139,7 +3496,7 @@ class HomeGlassCard extends HTMLElement {
     if (!st || st.kind !== "saved" && st.kind !== "saving" || st.ofs || st.since === undefined || !st.want || !st.before)
       return;
     const cfg = this.config?.windows?.items.find((w) => w.id === st.id);
-    const ofs = cfg?.log ? undoTargets(parseWinRows(this.hist[cfg.log] ?? []), st.since, st.want, st.before) : undefined;
+    const ofs = cfg?.log ? undoTargets(this.winRows(cfg.log), st.since, st.want, st.before) : undefined;
     if (!ofs)
       return;
     if (st.kind === "saving") {
@@ -3148,12 +3505,18 @@ class HomeGlassCard extends HTMLElement {
     } else
       st.ofs = ofs;
   }
+  levelGone;
   outdoor() {
     const c = this.config;
     if (!c?.outdoor || !this._hass)
       return;
     const states = this._hass.states;
-    return outdoorView(c, states, c.outdoor.log ? this.hist[c.outdoor.log] ?? [] : [], c.windows?.items.length ? this.windowStates() : undefined);
+    const now = Date.now();
+    if (states[c.outdoor.level])
+      this.levelGone = undefined;
+    else
+      this.levelGone ??= now;
+    return outdoorView(c, states, c.outdoor.log ? this.hist[c.outdoor.log] ?? [] : [], c.windows?.items.length ? this.windowStates() : undefined, now, this.levelGone);
   }
   outdoorHtml() {
     const o = this.outdoor();
@@ -3195,7 +3558,7 @@ class HomeGlassCard extends HTMLElement {
   };
   renderNavBar() {
     const c = this.config;
-    this.root.innerHTML = `<style>${navCss}</style>${renderNav(c.tabs, location.pathname, c.label)}`;
+    morphInto(this.frame(`<style>${navCss}</style>`, "nv", false), renderNav(c.tabs, location.pathname, c.label));
   }
   syncTabs() {
     const want = this.isConnected && this.config?.layout === "nav" && this.config.hide_tabs !== false;
@@ -3205,18 +3568,44 @@ class HomeGlassCard extends HTMLElement {
       releaseTabs(this);
     this.hiding = !!want;
   }
-  hist = {};
-  histSeq = 0;
-  histStart;
+  feed;
+  get hist() {
+    return this.feed?.buf.rows ?? {};
+  }
+  get histStart() {
+    return this.feed?.buf.start;
+  }
   statusState;
-  histState = [];
+  ticker;
+  frameKey = "";
+  frame(style, region, dialog = true) {
+    const key = style.length + "|" + region;
+    let el = this.root.querySelector(`.${region}`);
+    if (this.frameKey !== key || !el) {
+      this.root.innerHTML = `${style}<div class="${region}"></div>${dialog ? `<dialog class="sheet" data-keep aria-labelledby="sh-t"></dialog>` : ""}`;
+      if (dialog)
+        this.wireSheet(this.root.querySelector("dialog.sheet"));
+      this.frameKey = key;
+      el = this.root.querySelector(`.${region}`);
+    }
+    return el;
+  }
   logsOf() {
     const c = this.config;
     if (c.layout === "home")
       return c.activity?.logs ?? [];
     return c.logs?.length ? c.logs : [{ entity: c.entity, label: "" }];
   }
+  entryCache;
   historyEntries() {
+    const v = this.feed?.buf.version ?? -1;
+    if (this.entryCache && this.entryCache.v === v && this.entryCache.start === this.histStart)
+      return this.entryCache.entries;
+    const entries = this.parseAll();
+    this.entryCache = { v, start: this.histStart, entries };
+    return entries;
+  }
+  parseAll() {
     const c = this.config;
     const multi = c.layout === "home" || !!c.logs?.length;
     return this.logsOf().flatMap((l) => parseEntries(this.hist[l.entity] ?? [], multi ? l.entity : undefined, {
@@ -3254,62 +3643,35 @@ class HomeGlassCard extends HTMLElement {
     const parts = (c.status_content ?? ["state"]).map((k) => k === "state" ? h?.formatEntityState?.(st) ?? st.state : h?.formatEntityAttributeValue?.(st, k) ?? String(st.attributes?.[k] ?? ""));
     return { text: parts.filter((x) => x && x !== "unknown").join(" · "), on: st.state === "on" };
   }
-  timer;
-  async loadHistory() {
-    const c = this.config;
-    const h = this._hass;
-    if (!h?.callWS)
-      return;
-    const ids = this.histIds();
-    const startMs = Date.now() - (c.hours ?? 240) * 3600000;
-    const start = new Date(startMs).toISOString();
-    const seq = ++this.histSeq;
-    try {
-      const r = await h.callWS({
-        type: "history/history_during_period",
-        start_time: start,
-        entity_ids: ids,
-        include_start_time_state: true,
-        significant_changes_only: false,
-        minimal_response: false,
-        no_attributes: true
-      });
-      if (seq !== this.histSeq)
-        return;
-      this.histStart = startMs;
-      const old = this.hist;
-      this.hist = Object.fromEntries(ids.map((id) => {
-        const rows = r[id] ?? [];
-        const lastT = rows.at(-1)?.lc ?? rows.at(-1)?.lu ?? 0;
-        const have = new Set(rows.map((x) => x.s));
-        return [id, [...rows, ...(old[id] ?? []).filter((x) => (x.lc ?? x.lu ?? 0) >= lastT && !have.has(x.s))]];
-      }));
-    } catch {
-      if (seq !== this.histSeq)
-        return;
-      this.hist = {};
-    }
-    this.mergeCurrent();
+  histChanged() {
     this.renderHistory();
-    if (this.sheetKind === "windows") {
-      this.winUndoRow();
-      this.refreshWindows();
-    }
+    if (this.sheetKind === "windows")
+      this.windowsChanged();
   }
+  startFeed() {
+    const c = this.config;
+    const conn = this._hass?.connection;
+    const ids = c && c.layout !== "nav" ? this.histIds() : [];
+    if (!c || !this.isConnected || !ids.length)
+      return;
+    const windowMs = (c.hours ?? 240) * 3600000;
+    this.feed ??= new HistoryFeed({ now: () => Date.now(), setTimeout: (f, ms) => window.setTimeout(f, ms), clearTimeout: (t) => window.clearTimeout(t) }, windowMs, () => this.histChanged());
+    if (conn?.subscribeMessage)
+      this.feed.start(conn, ids);
+  }
+  onTick = () => {
+    this.feed?.trim();
+    this.renderHistory();
+    if (this.sheetKind === "windows")
+      this.windowsChanged();
+  };
+  onVisible = () => {
+    if (!document.hidden)
+      this.ticker?.visible();
+  };
   histIds() {
     const w = this.config?.layout === "home" ? [...(this.config.windows?.items ?? []).map((x) => x.log), this.config.outdoor?.log].filter((e) => !!e) : [];
     return [...new Set([...this.logsOf().map((l) => l.entity), ...w])];
-  }
-  mergeCurrent() {
-    for (const entity of this.histIds()) {
-      const s = this._hass?.states[entity];
-      if (!s)
-        continue;
-      const rows = this.hist[entity] ??= [];
-      const t = Date.parse(s.last_changed ?? "") / 1000;
-      if (!rows.slice(-8).some((x) => x.s === s.state))
-        rows.push({ s: s.state, lc: t });
-    }
   }
   renderHistory() {
     const c = this.config;
@@ -3324,23 +3686,23 @@ class HomeGlassCard extends HTMLElement {
     }
     const now = Date.now();
     const items = this.historyItems();
-    if (c.mode === "list" && this.root.querySelector("dialog.sheet[open]"))
-      return;
-    this.root.innerHTML = `<style>${historyCss}${sheetCss}${eventSheetCss}${storyCss}</style>${c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) + `<dialog class="sheet" aria-labelledby="sh-t"></dialog>` : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText())}`;
+    const region = this.frame(`<style>${historyCss}${sheetCss}${eventSheetCss}${storyCss}</style>`, "hv", c.mode === "list");
+    morphInto(region, c.mode === "list" ? renderHistoryList(items, now, c.name ?? "Activity log", this.metaOf()) : renderHistoryButton(items, now, c.name ?? "Activity log", c.path ? "path:" + c.path : "", this.statusText()));
   }
   setConfig(config) {
     this.config = validate(config);
     this.syncTabs();
+    this.feed?.stop();
+    this.feed = undefined;
+    this.entryCache = undefined;
+    this.winRowCache.clear();
+    if (this.isConnected)
+      this.startTicker();
     if (this.config.layout === "history") {
-      this.histState = [];
       if (this.config.mode === "log")
         this.filter = parseFilter(location.search);
-      if (this.isConnected && this.timer == null)
-        this.timer = window.setInterval(() => this.renderHistory(), 60000);
-      if (this._hass)
-        this.loadHistory();
-      else
-        this.renderHistory();
+      this.startFeed();
+      this.renderHistory();
       return;
     }
     if (this.config.layout === "nav") {
@@ -3348,9 +3710,7 @@ class HomeGlassCard extends HTMLElement {
       return;
     }
     this.last = [];
-    this.histState = [];
-    if ((this.config.activity?.logs?.length || this.config.windows?.items.length) && this.isConnected && this.timer == null)
-      this.timer = window.setInterval(() => this.renderHistory(), 60000);
+    this.startFeed();
     this.stopForecast();
   }
   set hass(hass) {
@@ -3361,14 +3721,9 @@ class HomeGlassCard extends HTMLElement {
       return;
     if (this.config.layout === "history") {
       this.classList.toggle("dark", !!hass.themes?.darkMode);
-      const now = this.logsOf().map((l) => hass.states[l.entity]);
+      this.startFeed();
       const st = this.config.status ? hass.states[this.config.status] : undefined;
-      if (now.length !== this.histState.length || now.some((x, i) => x !== this.histState[i])) {
-        this.histState = now;
-        this.statusState = st;
-        this.mergeCurrent();
-        this.loadHistory();
-      } else if (st !== this.statusState) {
+      if (st !== this.statusState) {
         this.statusState = st;
         this.renderHistory();
       }
@@ -3376,14 +3731,8 @@ class HomeGlassCard extends HTMLElement {
     }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected)
       this.startForecast();
-    if (this.config.layout === "home" && this.histIds().length) {
-      const logs = this.histIds().map((e) => hass.states[e]);
-      if (logs.length !== this.histState.length || logs.some((x, i) => x !== this.histState[i])) {
-        this.histState = logs;
-        this.mergeCurrent();
-        this.loadHistory();
-      }
-    }
+    if (this.config.layout === "home")
+      this.startFeed();
     const dark = !!hass.themes?.darkMode;
     const now = [dark, ...watched(this.config).map((e) => hass.states[e])];
     if (now.length === this.last.length && now.every((s, i) => s === this.last[i]))
@@ -3396,8 +3745,9 @@ class HomeGlassCard extends HTMLElement {
   }
   connectedCallback() {
     this.syncTabs();
-    if ((this.config?.layout === "history" || this.config?.activity?.logs?.length || this.config?.windows?.items.length) && this.timer == null)
-      this.timer = window.setInterval(() => this.renderHistory(), 60000);
+    this.startTicker();
+    document.addEventListener("visibilitychange", this.onVisible);
+    this.startFeed();
     window.addEventListener("location-changed", this.onLocation);
     window.addEventListener("popstate", this.onLocation);
     this.onLocation();
@@ -3406,15 +3756,23 @@ class HomeGlassCard extends HTMLElement {
   }
   disconnectedCallback() {
     this.syncTabs();
-    if (this.timer != null) {
-      clearInterval(this.timer);
-      this.timer = undefined;
-    }
+    this.ticker?.stop();
+    this.ticker = undefined;
+    document.removeEventListener("visibilitychange", this.onVisible);
+    this.feed?.stop();
     window.removeEventListener("location-changed", this.onLocation);
     window.removeEventListener("popstate", this.onLocation);
     this.root.querySelector("dialog.sheet")?.close();
     this.stopForecast();
   }
+  startTicker() {
+    const c = this.config;
+    const timed = c?.layout === "history" || !!c?.activity?.logs?.length || !!c?.windows?.items.length || !!c?.outdoor;
+    this.ticker?.stop();
+    this.ticker = timed ? new Ticker({ now: () => Date.now(), setTimeout: (f, ms) => window.setTimeout(f, ms), clearTimeout: (t) => window.clearTimeout(t), hidden: () => document.hidden }, this.onTick) : undefined;
+    this.ticker?.start();
+  }
+  forecastRetry;
   startForecast() {
     const conn = this._hass?.connection;
     if (!conn || !this.config?.weather)
@@ -3423,24 +3781,29 @@ class HomeGlassCard extends HTMLElement {
       this.today = msg.forecast?.[0];
       if (this._hass)
         this.render(this._hass);
-    }, { type: "weather/subscribe_forecast", forecast_type: "daily", entity_id: this.config.weather }).catch(() => () => {});
+    }, { type: "weather/subscribe_forecast", forecast_type: "daily", entity_id: this.config.weather }).catch(() => {
+      this.unsubscribe = undefined;
+      clearTimeout(this.forecastRetry);
+      this.forecastRetry = window.setTimeout(() => {
+        if (this.isConnected && this._hass && !this.unsubscribe)
+          this.startForecast();
+      }, 60000);
+      return () => {};
+    });
   }
   stopForecast() {
+    clearTimeout(this.forecastRetry);
     this.unsubscribe?.then((u) => u());
     this.unsubscribe = undefined;
   }
   render(hass) {
     const config = this.config;
     if (config.layout === "home") {
-      if (!this.root.querySelector("#home")) {
-        this.root.innerHTML = `<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}</style><div id="home"></div><dialog class="sheet" aria-labelledby="sh-t"></dialog>`;
-        this.wireSheet(this.root.querySelector("dialog.sheet"));
-      }
-      this.root.querySelector("#home").innerHTML = renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml());
+      morphInto(this.frame(`<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}</style>`, "hm"), renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml()));
       return;
     }
     const rooms = view(config, hass.states);
-    this.root.innerHTML = `<style>${css}</style><div class="rooms">${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc(spoken(r.label))}"><div class="hd"><span class="nm">${esc(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}</div>`;
+    morphInto(this.frame(`<style>${css}</style>`, "rooms", false), `${rooms.map((r) => `<button class="room" data-go="${r.path ? "path:" + r.path : ""}" aria-label="${esc(spoken(r.label))}"><div class="hd"><span class="nm">${esc(r.name)}</span>${header(r.header)}</div><div class="wells">${row("r1", r.primary)}${row("r2", r.secondary)}</div></button>`).join("")}`);
   }
   getCardSize() {
     if (this.config?.layout === "nav")

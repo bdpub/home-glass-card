@@ -1,5 +1,5 @@
 import { chem, clock, clockRange, duration, durationSpoken, esc } from "./util";
-import { sayOut } from "./outdoor";
+import { OUT_WORDS, sayOut } from "./outdoor";
 import { backDown, downLine, lasted, obsLine, readingLabel, readingUnit, rose } from "./air-change";
 import { readingLevel } from "./model";
 export { clock };
@@ -597,12 +597,12 @@ export function describe(i: Item): Row {
   if (i.kind === "lvl") {
     const e = i.entry;
     const what =
-      e.to === "caution" ? "Caution: PM2.5 above the WHO guideline" : e.to === "warning" ? "Warning: PM2.5 above the EU daily limit" : e.to === "missing" ? `Outdoor reading missing${e.last !== undefined ? ` since ${clock(e.last)}` : ""}` : "Back within limits";
+      e.to === "caution" || e.to === "warning" ? `${OUT_WORDS[e.to].word}: ${OUT_WORDS[e.to].what}` : e.to === "missing" ? `Outdoor reading missing${e.last !== undefined ? ` since ${clock(e.last)}` : ""}` : "Back within limits";
     return { tone: "normal", flag: "", what, cause: { kind: "other", label: "", text: e.avg !== undefined && e.to !== "missing" ? `30-min average ${Math.round(e.avg)}` : "" }, by: "", note: "", time: e.time, source: e.source };
   }
   if (i.kind === "nudge") {
     // #51 (owner decision 1): neutral words; the code `smoky` stays, with the 30-min average the panel shows
-    const why: Record<string, string> = { smoky: `Outdoor PM2.5 above the EU daily limit${i.entry.avg !== undefined ? ` · 30-min average ${Math.round(i.entry.avg)}` : ""}`, cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
+    const why: Record<string, string> = { smoky: `Outdoor ${OUT_WORDS.warning.what}${i.entry.avg !== undefined ? ` · 30-min average ${Math.round(i.entry.avg)}` : ""}`, cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
     const e = i.entry;
     // what's known: open since the opening (the row's `since`), "at least" when it was found; else the rule's minutes "or more"
     const open = e.since !== undefined ? ` ${i.found ? "at least " : ""}${duration(e.time - e.since)}` : e.min ? ` ${duration(e.min * 60_000)} or more` : "";
@@ -913,7 +913,11 @@ export function renderHistoryButton(items: Item[], now: number, name: string, go
 }
 
 /** A stable key for an event (its log, time and kind), so a tap can find it again after a re-render. */
-export const itemKey = (i: Item) => `${i.entry.source ?? ""}|${i.entry.time}|${i.kind}`;
+// a run (Winix Auto's changes) is keyed by its first change, so its row keeps its node (and VoiceOver its place) as it grows
+export const itemKey = (i: Item) => {
+  const e = i.kind === "run" ? (i.members[0] ?? i.entry) : i.entry;
+  return `${e.source ?? ""}|${e.time}|${i.kind}`;
+};
 
 /**
  * One event on the timeline: device · room and the time, what changed (flag first), why, who asked · result.
@@ -1114,7 +1118,8 @@ export function renderRows(items: Item[], now: number, metaOf: MetaOf, title: st
   for (const i of items.filter(isShown)) {
     const d = dayHeading(describe(i).time, now);
     if (d !== last) {
-      html += `${last ? "</ol>" : ""}<h3>${esc(d)}</h3><ol>`;
+      const day = new Date(describe(i).time).toDateString(); // the day itself, not its heading ("Today" moves at midnight)
+      html += `${last ? "</ol>" : ""}<h3 data-key="h ${esc(day)}">${esc(d)}</h3><ol data-key="o ${esc(day)}">`;
       last = d;
     }
     html += renderRow(i, metaOf(i), withRoom);
