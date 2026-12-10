@@ -13,6 +13,7 @@ import { esc } from "./util";
 import { outdoorCss, outdoorPanel, outdoorProblem, outdoorView } from "./outdoor";
 import { type FeedConnection, HistoryFeed, Ticker, announce } from "./feed";
 import { morphElement, morphInto } from "./morph";
+import { type PurState, type PurUi, PUR_FOCUS, PUR_LIVE, contextId, purArriving, purCalled, purFailed, purServiceCall, purHomeCss, purHomeLine, purSettle, purState, purTap, purifierCss, renderPurifierAll, renderPurifierRow } from "./purifiers";
 import { type WinState, type WinUi, WIN_LIVE, fixAnnounce, parseWinRows, renderWindowsSheet, renderWindowsTile, rowsBefore, rowsWritten, tileText, undoTargets, windowState, windowsCss } from "./windows";
 
 interface Hass {
@@ -143,6 +144,8 @@ class HomeGlassCard extends HTMLElement {
         d.querySelector<HTMLElement>("#sh-t")?.focus();
       } else if (kind === "win-set" || kind === "win-undo" || kind === "win-fix") {
         this.onWindow(kind, arg);
+      } else if (kind === "pur-set" || kind === "pur-undo" || kind === "pur-again" || kind === "pur-all") {
+        this.onPurifier(go);
       } else if (kind === "sheet") {
         const d = this.root.querySelector<HTMLDialogElement>("dialog.sheet");
         if (!d || !this._hass || !this.config) return;
@@ -418,6 +421,97 @@ class HomeGlassCard extends HTMLElement {
     } else st.ofs = ofs;
   }
 
+  // ---- pausing purifiers (#50): layout purifier (a row on the Purifiers tab, or "all N"), and Home's line ----
+  private purUi: PurUi = {};
+  private purTimer?: number;
+  private purKey: unknown[] = [];
+  private purArrived = ""; // the deep link (?room=) already acted on
+  private purEntryCache = new Map<string, { v: number; rows: Entry[] }>();
+  /** A purifier log's entries, parsed once per change of that log. */
+  private purRows(log?: string): Entry[] {
+    if (!log) return [];
+    const v = this.feed?.buf.ver[log] ?? -1;
+    const c = this.purEntryCache.get(log);
+    if (c && c.v === v) return c.rows;
+    const rows = parseEntries(this.hist[log] ?? [], log);
+    this.purEntryCache.set(log, { v, rows });
+    return rows;
+  }
+  private purStates(): PurState[] {
+    const h = this._hass;
+    if (!h) return [];
+    const st = h.states as unknown as Parameters<typeof purState>[1];
+    return (this.config?.purifiers?.items ?? []).map((c) => purState(c, st, this.purRows(c.log)));
+  }
+  private purRowsOf = (room: string) => this.purRows(this.config?.purifiers?.items.find((x) => x.room === room)?.log);
+  /** What the row shows depends on: the helpers, the logs, its own state, the minute. */
+  private purifierKey(): unknown[] {
+    const items = this.config?.purifiers?.items ?? [];
+    return [this.purUi, Math.floor(Date.now() / 60_000), ...items.flatMap((c) => [c.fan, c.mode, c.paused, c.resume].map((e) => (e ? this._hass?.states[e] : undefined))), ...items.map((c) => (c.log ? (this.feed?.buf.ver[c.log] ?? -1) : -1))];
+  }
+  /** New states or rows: a tap in flight that Home Assistant now confirms; redraw only if something it shows changed. */
+  private purifierChanged() {
+    const next = purSettle(this.purUi, this.purStates(), this.purRowsOf);
+    if (next !== this.purUi) {
+      if (!next.saving) clearTimeout(this.purTimer);
+      this.purUi = next;
+    }
+    const k = this.purifierKey();
+    if (k.length === this.purKey.length && k.every((x, i) => x === this.purKey[i])) return;
+    this.renderPurifier();
+  }
+  private renderPurifier() {
+    const p = this.config?.purifiers;
+    if (!p || !this._hass) return;
+    this.purKey = this.purifierKey();
+    const states = this.purStates();
+    const region = this.frame(`<style>${windowsCss}${purifierCss}</style>`, "pr", false);
+    if (!this.root.querySelector(".plive")) region.insertAdjacentHTML("afterend", PUR_LIVE); // outside the redraws
+    const had = (this.root.activeElement as HTMLElement | null)?.dataset?.go;
+    morphInto(region, p.all ? renderPurifierAll(states, this.purUi) : states[0] ? renderPurifierRow(states[0], this.purUi, Date.now()) : "");
+    // a part that a redraw replaced keeps focus (its data-go is the same)
+    const active = this.root.activeElement as HTMLElement | null;
+    if ((!active || !active.isConnected) && had) this.root.querySelector<HTMLElement>(`[data-go="${CSS.escape(had)}"]`)?.focus();
+    // announced once, status first (cleared, then set on the next frame, so a repeat is spoken too)
+    if (this.purUi.announce) {
+      const live = this.root.querySelector<HTMLElement>(".plive");
+      if (live) announce(live, this.purUi.announce, (fn) => requestAnimationFrame(fn));
+      this.purUi = { ...this.purUi, announce: undefined };
+    }
+    this.purArrive();
+  }
+  /** Arriving by `?room=<room>` (Home's line, a room's Control ›): this row scrolls into view, focus on its switch. */
+  private purArrive() {
+    if (!this.isConnected || !purArriving(location.search, location.href, this.purArrived, this.config?.purifiers)) return;
+    this.purArrived = location.href;
+    requestAnimationFrame(() => {
+      this.scrollIntoView({ block: "center" });
+      PUR_FOCUS.map((q) => this.root.querySelector<HTMLElement>(q)).find(Boolean)?.focus({ preventScroll: true });
+    });
+  }
+  private onPurifier(go: string) {
+    const h = this._hass;
+    const p = this.config?.purifiers;
+    if (!h || !p) return;
+    const { ui, call } = purTap(this.purUi, go, this.purStates(), p, Date.now());
+    if (!call) return;
+    this.purUi = ui;
+    const since = ui.saving!.since;
+    const fail = () => {
+      if (!this.purUi.saving) return;
+      this.purUi = purFailed(this.purUi);
+      this.renderPurifier();
+    };
+    clearTimeout(this.purTimer);
+    this.purTimer = window.setTimeout(fail, 10_000); // "Saving…" until the helper changes; "Not saved" after 10 s
+    // Undo names this tap by the context id Home Assistant returns for the call (the `cid` of the rows it writes)
+    Promise.resolve(h.callService?.(...purServiceCall(call))).then((res) => {
+      this.purUi = purCalled(this.purUi, since, contextId(res));
+    }, fail);
+    this.renderPurifier();
+    this.purifierChanged(); // already so (another client, a fast reply)
+  }
+
   private levelGone?: number;
   /** The Outside air panel's facts (#51): the level sensor, the averages, the level log, the windows. */
   private outdoor() {
@@ -460,8 +554,15 @@ class HomeGlassCard extends HTMLElement {
 
   // ---- layout: nav (bottom tab bar) ----
   private hiding = false; // is this card currently hiding HA's view tabs?
+  private purPath = "";
   private onLocation = () => {
     if (this.config?.layout === "nav") this.renderNavBar();
+    if (this.config?.layout === "purifier") {
+      // Undo lasts until the next action or until the person leaves the tab
+      if (this.purPath && this.purPath !== location.pathname && this.purUi.status) this.purUi = {};
+      this.purPath = location.pathname;
+      if (this._hass) this.renderPurifier();
+    }
     if (this.isLog()) {
       const f = parseFilter(location.search);
       if (filterQuery(f) !== filterQuery(this.filter)) {
@@ -587,6 +688,10 @@ class HomeGlassCard extends HTMLElement {
   /** The minute: times and durations move on; rows that left the window go. */
   private onTick = () => {
     this.feed?.trim();
+    if (this.config?.layout === "purifier") {
+      this.purifierChanged(); // "Off, paused · 35 min" moves on
+      return;
+    }
     this.renderHistory();
     if (this.sheetKind === "windows") this.windowsChanged();
   };
@@ -595,11 +700,19 @@ class HomeGlassCard extends HTMLElement {
   };
   /** Every log the card reads history for: the Activity logs and, on Home, the windows' logs. */
   private histIds(): string[] {
-    const w = this.config?.layout === "home" ? [...(this.config.windows?.items ?? []).map((x) => x.log), this.config.outdoor?.log].filter((e): e is string => !!e) : [];
+    const c = this.config;
+    // a purifier's log says since when it is paused (a restart resets the helper's own time)
+    const pur = (c?.purifiers?.items ?? []).map((x) => x.log).filter((e): e is string => !!e);
+    if (c?.layout === "purifier") return [...new Set(pur)];
+    const w = c?.layout === "home" ? [...(c.windows?.items ?? []).map((x) => x.log), c.outdoor?.log, ...pur].filter((e): e is string => !!e) : [];
     return [...new Set([...this.logsOf().map((l) => l.entity), ...w])];
   }
   private renderHistory() {
     const c = this.config!;
+    if (c.layout === "purifier") {
+      this.purifierChanged();
+      return;
+    }
     if (c.layout === "home") {
       if (this._hass) this.render(this._hass);
       return;
@@ -624,6 +737,9 @@ class HomeGlassCard extends HTMLElement {
     this.feed = undefined;
     this.entryCache = undefined;
     this.winRowCache.clear();
+    this.purEntryCache.clear();
+    this.purUi = {};
+    this.purKey = [];
     if (this.isConnected) this.startTicker();
     if (this.config.layout === "history") {
       if (this.config.mode === "log") this.filter = parseFilter(location.search);
@@ -633,6 +749,11 @@ class HomeGlassCard extends HTMLElement {
     }
     if (this.config.layout === "nav") {
       this.renderNavBar();
+      return;
+    }
+    if (this.config.layout === "purifier") {
+      this.startFeed();
+      if (this._hass) this.renderPurifier();
       return;
     }
     this.last = [];
@@ -652,6 +773,12 @@ class HomeGlassCard extends HTMLElement {
         this.statusState = st; // the device changed: redraw the status line
         this.renderHistory();
       }
+      return;
+    }
+    if (this.config.layout === "purifier") {
+      this.startFeed();
+      this.classList.toggle("dark", !!hass.themes?.darkMode);
+      this.purifierChanged();
       return;
     }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected) this.startForecast();
@@ -687,12 +814,16 @@ class HomeGlassCard extends HTMLElement {
     window.removeEventListener("popstate", this.onLocation);
     this.root.querySelector<HTMLDialogElement>("dialog.sheet")?.close();
     this.stopForecast();
+    // leaving the tab: Undo goes; a tap in flight keeps its "Not saved" timer only while on screen
+    clearTimeout(this.purTimer);
+    if (this.purUi.status || this.purUi.saving) this.purUi = {};
+    this.purArrived = "";
   }
 
   /** Relative times, durations and "waiting…" → "not applied" move with the clock: one minute-aligned ticker. */
   private startTicker() {
     const c = this.config;
-    const timed = c?.layout === "history" || !!c?.activity?.logs?.length || !!c?.windows?.items.length || !!c?.outdoor;
+    const timed = c?.layout === "history" || c?.layout === "purifier" || !!c?.activity?.logs?.length || !!c?.windows?.items.length || !!c?.outdoor || !!c?.purifiers?.items.length;
     this.ticker?.stop();
     this.ticker = timed ? new Ticker({ now: () => Date.now(), setTimeout: (f, ms) => window.setTimeout(f, ms), clearTimeout: (t) => window.clearTimeout(t as number), hidden: () => document.hidden }, this.onTick) : undefined;
     this.ticker?.start();
@@ -732,7 +863,11 @@ class HomeGlassCard extends HTMLElement {
     if (config.layout === "home") {
       // the dialog lives outside the redrawn part, so a state update never closes an open sheet; the redraw keeps the
       // nodes that stay (focus, the VoiceOver cursor)
-      morphInto(this.frame(`<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}</style>`, "hm"), renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml()));
+      const pur = config.purifiers?.items.length ? purHomeLine(this.purStates(), config.purifiers.path, Date.now()) : "";
+      morphInto(
+        this.frame(`<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}${purHomeCss}</style>`, "hm"),
+        renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml(), pur),
+      );
       return;
     }
     const rooms = view(config, hass.states);
@@ -748,6 +883,7 @@ class HomeGlassCard extends HTMLElement {
 
   getCardSize() {
     if (this.config?.layout === "nav") return 1;
+    if (this.config?.layout === "purifier") return 2;
     if (this.config?.layout === "history") return this.config.mode === "button" || !this.config.mode ? 1 : 6;
     return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;
   }

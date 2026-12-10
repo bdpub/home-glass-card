@@ -278,12 +278,14 @@ const tile = (go: string, ic: string, name: string, state: string, label: string
 
 /** activity: the Activity button's HTML (from history.ts), placed full width just above Weather. */
 /**
+ * purifiers: the line while a purifier is paused (#50), full width first.
  * windows: the Windows tile (window buttons, #43; plain, owner decision 9): beside Lights when all are closed, full
  * width above Lights when one is open (what's open first).
  */
-export function renderHome(v: HomeView, config: CardConfig, activity = "", windows?: { html: string; open: boolean }, outdoor?: { level: "caution" | "warning" | "missing"; html: string }): string {
+export function renderHome(v: HomeView, config: CardConfig, activity = "", windows?: { html: string; open: boolean }, outdoor?: { level: "caution" | "warning" | "missing"; html: string }, purifiers = ""): string {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
-  let tiles = windows?.open ? windows.html : "";
+  // a paused purifier's line (#50), full width above the tiles: what's paused first
+  let tiles = purifiers + (windows?.open ? windows.html : "");
   if (v.lights) {
     const n = v.lights.on.length;
     tiles += tile(

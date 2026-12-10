@@ -1,5 +1,6 @@
 // Pure data layer: config + Home Assistant states → what to draw. No DOM, so it's testable.
 import { type AirChange, parseChanges, readingUnit, whole } from "./air-change";
+import { purifierConfig } from "./purifiers";
 
 export interface RoomConfig {
   name: string;
@@ -15,7 +16,7 @@ export interface RoomConfig {
 }
 
 export interface CardConfig {
-  layout?: "rooms" | "home" | "nav" | "history";
+  layout?: "rooms" | "home" | "nav" | "history" | "purifier";
   // nav layout only: the app's bottom tab bar (put it in each view's `footer.card`)
   tabs?: import("./nav").NavTab[];
   label?: string; // accessible name of the tab bar
@@ -47,6 +48,9 @@ export interface CardConfig {
   windows?: import("./windows").WindowsConfig;
   // the Outside air panel (#51): shown only at caution, warning or missing (dark cockpit)
   outdoor?: import("./outdoor").OutdoorConfig;
+  // pausing purifiers (#50). Home: { path, items }: one line while any is paused, to `path` (the Purifiers tab).
+  // layout purifier: built by validate() from the card's own fields (one purifier, or `all: true` with `items`)
+  purifiers?: import("./purifiers").PurifiersConfig;
 }
 
 /** A number about Home Assistant itself (e.g. storage wear): a caution / warning line on Home only at or above. */
@@ -165,7 +169,12 @@ export function validate(config: unknown): CardConfig {
       throw new Error("home-glass-card: layout nav needs `tabs`, each with name, icon and path");
     return c as CardConfig;
   }
+  if ((c as { layout?: string } | undefined)?.layout === "purifier") {
+    // its own fields (`mode` here is the purifier's control mode helper, not the history card's mode)
+    return { layout: "purifier", rooms: [], hours: typeof c!.hours === "number" ? c!.hours : undefined, purifiers: purifierConfig(c as Record<string, unknown>) };
+  }
   if (!c || !Array.isArray(c.rooms) || c.rooms.length === 0) throw new Error("home-glass-card: add at least one entry under `rooms`");
+  if (c.purifiers !== undefined) c.purifiers = { ...purifierConfig({ all: true, items: c.purifiers?.items }), path: c.purifiers?.path };
   if (c.windows !== undefined && (!Array.isArray(c.windows.items) || c.windows.items.some((w) => !w || typeof w.id !== "string" || typeof w.entity !== "string" || typeof w.name !== "string")))
     throw new Error("home-glass-card: `windows.items` needs an id, entity and name for each window");
   for (const r of c.rooms) if (!r || typeof r.name !== "string") throw new Error("home-glass-card: every room needs a `name`");
@@ -186,6 +195,7 @@ export function watched(config: CardConfig): string[] {
     ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e): e is string => !!e),
     ...(config.windows?.items ?? []).flatMap((w) => [w.entity, w.log].filter((e): e is string => !!e)),
     ...[config.outdoor?.level, config.outdoor?.average, config.outdoor?.latest, config.outdoor?.log].filter((e): e is string => !!e),
+    ...(config.purifiers?.items ?? []).flatMap((p) => [p.fan, p.mode, p.paused, p.resume].filter((e): e is string => !!e)),
   ];
 }
 

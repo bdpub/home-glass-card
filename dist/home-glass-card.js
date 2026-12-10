@@ -114,6 +114,263 @@ function downLine(from, to, unit, since, end) {
   return since !== undefined && end >= since ? `${span} · lasted ${lasted(end - since)}` : span;
 }
 
+// src/purifiers.ts
+var PAUSE_SCRIPT = "script.purifier_pause";
+var RESUME_SCRIPT = "script.purifier_resume";
+var PRESET = { "Auto (PlasmaWave off)": "Auto", Auto: "Auto + PlasmaWave", "Manual (PlasmaWave off)": "Manual", Manual: "Manual + PlasmaWave", Sleep: "Sleep" };
+var lc = (s) => s?.last_changed ? Date.parse(s.last_changed) : undefined;
+function purState(cfg, states, rows = []) {
+  const p = states[cfg.paused]?.state;
+  const f = states[cfg.fan];
+  const paused = p === "off" || p === "resuming" ? p : "no";
+  const pm = f?.attributes?.preset_mode;
+  let since;
+  let onSince;
+  let notResumed = false;
+  if (paused !== "no") {
+    const modes = rows.filter((e) => e.kind === "mode");
+    const m = [...modes].reverse().find((e) => e.to === "off" && (e.why === "pause" || e.why === "undo"));
+    if (m)
+      since = m.at;
+    since ??= lc(states[cfg.paused]);
+    notResumed = paused === "off" && modes.at(-1)?.why === "not_resumed";
+    const c = [...rows].reverse().find((e) => e.kind === "chg" && !!e.whilePaused);
+    if (c && (since === undefined || c.time >= since))
+      onSince = c.time;
+  }
+  const on = f?.state === "on";
+  return {
+    cfg,
+    label: cfg.label ?? `${cfg.name} purifier`,
+    mode: states[cfg.mode]?.state ?? "unknown",
+    paused,
+    on,
+    preset: typeof pm === "string" ? PRESET[pm] ?? pm : "",
+    since,
+    onSince: on ? onSince ?? lc(f) : undefined,
+    ...notResumed ? { notResumed } : {},
+    stored: BACK_TO[cfg.resume && states[cfg.resume]?.state || ""] ? states[cfg.resume].state : "shadow"
+  };
+}
+var BACK = { active: "Air control", shadow: "Purifier speed, Air control watching", fallback: "Fallback (Winix Auto)" };
+var BACK_TO = { active: true, shadow: true, fallback: true };
+function purStatus(s, now) {
+  if (s.paused === "resuming")
+    return { line: "Resuming… Winix can take a few minutes" };
+  if (s.paused === "off" && s.on)
+    return { line: `Paused, but on: ${s.preset || "on"}${s.onSince ? ` since ${clock(s.onSince)}` : ""} · Winix app or unit`, butOn: true };
+  if (s.paused === "off")
+    return { line: `Off, paused${s.since ? ` · ${duration(now - s.since)}` : ""}`, back: s.stored === "fallback" ? `Back to: ${BACK.fallback}` : undefined };
+  if (s.mode === "off")
+    return { line: `Automatic control off · set in Settings · unit ${s.on ? `on: ${s.preset || "on"}` : "off"}`, back: `Automatic: ${BACK.shadow} (no earlier setting stored)` };
+  if (s.mode === "active")
+    return { line: "Automatic · Air control runs it" };
+  if (s.mode === "shadow")
+    return { line: "Automatic · Purifier speed runs it, Air control watching" };
+  if (s.mode === "fallback")
+    return { line: "Fallback · Winix Auto, Air control not responding" };
+  return { line: "Not known: Home Assistant hasn't said" };
+}
+var NOT_SAVED = "Not saved: try again";
+var isAuto = (s) => s.paused === "resuming" || s.paused === "no" && s.mode !== "off" && s.mode !== "unknown";
+function purTap(ui, go, states, cfg, now) {
+  if (ui.saving)
+    return { ui };
+  const [kind, id = "", to] = go.split(":");
+  const pause = cfg.pause_script ?? PAUSE_SCRIPT;
+  const resume = cfg.resume_script ?? RESUME_SCRIPT;
+  const s = states.find((x) => x.cfg.room === id);
+  if (kind === "pur-set" && s) {
+    if (to === "off" && s.paused !== "off")
+      return { ui: { saving: { id, to: "off", since: now } }, call: { script: pause, data: { rooms: [id] } } };
+    if (to === "auto" && !isAuto(s))
+      return { ui: { saving: { id, to: "auto", since: now } }, call: { script: resume, data: { rooms: [id] } } };
+    return { ui };
+  }
+  if (kind === "pur-undo" && s && ui.status?.id === id && ui.status.undo) {
+    const back = ui.status.undo;
+    const st = ui.status;
+    const named = { ...st.cid ? { undo_cid: st.cid } : {}, ...st.of !== undefined ? { undo_of: st.of } : {} };
+    return { ui: { saving: { id, to: back, undo: true, since: now } }, call: { script: back === "off" ? pause : resume, data: { rooms: [id], ...named } } };
+  }
+  if (kind === "pur-again" && s && s.paused === "off" && s.on)
+    return { ui: { saving: { id, to: "off", again: true, since: now } }, call: { script: pause, data: { rooms: [id], again: true } } };
+  if (kind === "pur-all") {
+    const ids = states.filter((x) => x.paused === "off").map((x) => x.cfg.room);
+    if (ids.length)
+      return { ui: { saving: { id: "all", to: "auto", ids, since: now } }, call: { script: resume, data: { rooms: ids } } };
+  }
+  return { ui };
+}
+function purSettle(ui, states, rowsOf = () => []) {
+  const sv = ui.saving;
+  if (!sv) {
+    const st = ui.status;
+    const s = st && states.find((x) => x.cfg.room === st.id);
+    if (st?.undo && s && (st.undo === "off" ? s.paused === "off" : s.paused === "no"))
+      return {};
+    if (st?.undo && st.of === undefined) {
+      const of = undoOf(rowsOf(st.id), st.undo === "auto" ? "pause" : "resume", st.since);
+      if (of !== undefined)
+        return { ...ui, status: { ...st, of } };
+    }
+    return ui;
+  }
+  if (sv.id === "all") {
+    const ids = sv.ids ?? [];
+    if (!states.some((s) => ids.includes(s.cfg.room) && s.paused === "off")) {
+      const say = `Back to automatic: ${ids.length === 2 ? "both" : `all ${ids.length}`}.`;
+      return { status: { id: "all", text: say.slice(0, -1) }, announce: `${say} Winix can take a few minutes.` };
+    }
+    return ui;
+  }
+  const s = states.find((x) => x.cfg.room === sv.id);
+  if (!s)
+    return ui;
+  if (sv.again)
+    return s.on ? ui : { status: { id: sv.id, text: "Off, paused" }, announce: `Off, paused: ${s.label}.` };
+  const done = sv.to === "off" ? s.paused === "off" : s.paused !== "off" && (s.paused === "resuming" || s.mode !== "off");
+  if (!done)
+    return ui;
+  if (sv.undo) {
+    const text = sv.to === "off" ? "Undone: off, paused" : "Undone: back to automatic";
+    return { status: { id: sv.id, text }, announce: `${s.label}: ${text.toLowerCase()}.` };
+  }
+  if (sv.to === "off") {
+    const of = undoOf(rowsOf(sv.id), "pause", sv.since);
+    return { status: { id: sv.id, text: "Off, paused", undo: "auto", since: sv.since, ...sv.cid ? { cid: sv.cid } : {}, ...of !== undefined ? { of } : {} }, announce: `Off, paused: ${s.label}. Nothing turns it on until you resume.` };
+  }
+  const of = undoOf(rowsOf(sv.id), "resume", sv.since);
+  return { status: { id: sv.id, text: "Back to automatic", undo: "off", since: sv.since, ...sv.cid ? { cid: sv.cid } : {}, ...of !== undefined ? { of } : {} }, announce: `Back to automatic: ${s.label}.${s.paused === "resuming" ? " Winix can take a few minutes." : ""}` };
+}
+function purServiceCall(call) {
+  return ["script", "turn_on", { entity_id: call.script, variables: call.data }];
+}
+function contextId(res) {
+  const id = res?.context?.id;
+  return typeof id === "string" && id ? id : undefined;
+}
+function purCalled(ui, since, cid) {
+  if (!cid)
+    return ui;
+  if (ui.saving?.since === since)
+    return { ...ui, saving: { ...ui.saving, cid } };
+  if (ui.status && ui.status.since === since && ui.status.undo)
+    return { ...ui, status: { ...ui.status, cid } };
+  return ui;
+}
+function purFailed(ui) {
+  return ui.saving ? { status: { id: ui.saving.id, text: NOT_SAVED }, announce: NOT_SAVED } : ui;
+}
+function undoOf(rows, why, after = 0) {
+  const m = [...rows].reverse().find((e) => e.kind === "mode");
+  if (m?.kind !== "mode" || m.why !== why || m.at < after - 5000)
+    return;
+  try {
+    const at = JSON.parse(m.raw ?? "").at;
+    return typeof at === "number" ? at : undefined;
+  } catch {
+    return;
+  }
+}
+var NB = " ";
+var dots = (x) => esc(x).replace(/ · /g, `${NB}· `).replace(/(\d) (min|h|AM|PM)\b/g, `$1${NB}$2`);
+function switchHtml(s, ui) {
+  const auto = isAuto(s);
+  const off = s.paused === "off";
+  const busy = ui.saving?.id === s.cfg.room && !ui.saving.again ? ui.saving.to : undefined;
+  const part = (to, word, on) => {
+    const resuming = to === "auto" && s.paused === "resuming";
+    const label = busy === to ? "Saving…" : resuming ? "Resuming…" : word;
+    const dis = busy !== undefined || resuming ? ' aria-disabled="true"' : "";
+    return `<button class="sg${on ? " on" : ""}" data-go="pur-set:${esc(s.cfg.room)}:${to}" aria-pressed="${on}"${dis}><span class="ck" aria-hidden="true">${on ? "✓" : ""}</span>${label}</button>`;
+  };
+  return `<span class="seg2" role="group" aria-label="${esc(s.label)}">${part("auto", "Automatic", auto)}${part("off", "Off", off)}</span>`;
+}
+function purifierConfig(c) {
+  const item = (x) => {
+    const o = x ?? {};
+    const s = (k) => typeof o[k] === "string" && o[k] ? o[k] : undefined;
+    const room = s("room"), name = s("name"), fan = s("fan"), mode = s("mode"), paused = s("paused");
+    if (!room || !name || !fan || !mode || !paused)
+      throw new Error("home-glass-card: a purifier needs room, name, fan, mode and paused");
+    return { room, name, fan, mode, paused, resume: s("resume"), log: s("log"), ...s("label") ? { label: s("label") } : {} };
+  };
+  const scripts = { pause_script: typeof c.pause_script === "string" ? c.pause_script : undefined, resume_script: typeof c.resume_script === "string" ? c.resume_script : undefined };
+  if (c.all === true) {
+    if (!Array.isArray(c.items) || !c.items.length)
+      throw new Error("home-glass-card: `all: true` needs `items`, one per purifier");
+    return { items: c.items.map(item), all: true, ...scripts };
+  }
+  return { items: [item(c)], ...scripts };
+}
+function renderPurifierRow(s, ui, now) {
+  const st = purStatus(s, now);
+  const status = ui.status?.id === s.cfg.room ? ui.status : undefined;
+  const again = st.butOn ? `<button class="wu again" data-go="pur-again:${esc(s.cfg.room)}">${ui.saving?.id === s.cfg.room && ui.saving.again ? "Saving…" : "Turn it off again"}</button>` : "";
+  const done = !status && ui.saving?.id !== s.cfg.room && s.notResumed && !s.on ? `<span class="wsl"><span class="wst">Not resumed: try again</span></span>` : status ? `<span class="wsl"><span class="wst">${dots(status.text)}</span>${status.undo ? `<button class="wu" data-go="pur-undo:${esc(s.cfg.room)}" aria-label="Undo: ${esc(status.text)}, ${esc(s.label)}">Undo</button>` : ""}</span>` : "";
+  return `<div class="wsh prow" data-row="${esc(s.cfg.room)}"><div class="wr"><span class="wt"><span class="ws">${dots(st.line)}</span>${st.back ? `<span class="wlc">${dots(st.back)}</span>` : ""}</span>${again}${switchHtml(s, ui)}${done}</div></div>`;
+}
+function renderPurifierAll(states, ui) {
+  const paused = states.filter((s) => s.paused === "off");
+  if (paused.length < 2)
+    return "";
+  const fb = paused.filter((s) => s.stored === "fallback");
+  const n = paused.length === 2 ? "both" : `all ${paused.length}`;
+  const note = fb.length ? `<span class="psub">${fb.map((s) => `${dots(s.label)} goes back to Fallback (Winix Auto)`).join("; ")}</span>` : "";
+  const failed = ui.status?.id === "all" && ui.status.text === NOT_SAVED;
+  const label = ui.saving?.id === "all" ? "Saving…" : `Back to automatic: ${n}`;
+  return `<div class="wsh pall-card"><button class="pall" data-go="pur-all:"${ui.saving?.id === "all" ? ' aria-disabled="true"' : ""}><span class="ptx"><span class="pal">${label}</span>${note}</span><span class="par" aria-hidden="true">›</span></button>${failed ? `<span class="wsl"><span class="wst">${NOT_SAVED}</span></span>` : ""}</div>`;
+}
+function purHomeLine(states, path, now) {
+  const p = states.filter((s) => s.paused !== "no");
+  if (!p.length)
+    return "";
+  const one = p.length === 1 ? p[0] : undefined;
+  const first = Math.min(...p.map((s) => s.since ?? now));
+  let text;
+  let spoken;
+  if (one) {
+    const lead = one.paused === "resuming" ? "Resuming" : one.on ? "Paused, but on" : "Off, paused";
+    text = one.paused === "resuming" ? `${one.label} resuming…` : one.on ? `${one.label} paused, but on` : `${one.label} off, paused${one.since ? ` · ${duration(now - one.since)}` : ""}`;
+    spoken = `${lead}: ${one.label}${one.paused === "off" && !one.on && one.since ? `, ${durationSpoken(now - one.since)}` : ""}`;
+  } else {
+    const on = p.filter((s) => s.paused === "off" && s.on).length;
+    text = `${p.length} purifiers off, paused since ${clock(first)}${on ? ` · ${on} on` : ""}`;
+    spoken = `Off, paused: ${p.length} purifiers, since ${clock(first)}${on ? `, ${on} on` : ""}`;
+  }
+  const go = path ? `path:${path}${one ? `?room=${encodeURIComponent(one.cfg.room)}` : ""}` : "";
+  const body = `<span class="ic"><ha-icon icon="mdi:fan-off"></ha-icon></span><span class="tx"><span class="tn">Purifiers</span><span class="ts">${dots(text)}</span></span>`;
+  return go ? `<button class="tile full pline" data-go="${esc(go)}" data-key="purifiers" aria-label="${esc(`${spoken}. Opens ${one ? "its row on " : ""}the Purifiers tab`)}">${body}</button>` : `<div class="tile full pline" data-key="purifiers" role="group" aria-label="${esc(spoken)}">${body}</div>`;
+}
+function purArriving(search, href, arrived, cfg) {
+  const room = cfg && !cfg.all ? cfg.items[0]?.room : undefined;
+  return !!room && new URLSearchParams(search).get("room") === room && arrived !== href;
+}
+var PUR_FOCUS = [".sg.on", ".sg"];
+var PUR_LIVE = '<p class="vh plive" aria-live="polite"></p>';
+var purifierCss = `
+  .pr { display: block; }
+  .prow, .pall-card { background: var(--ha-card-background, var(--card-background-color)); border-radius: 12px; color: var(--primary-text-color); }
+  /* the row is its own container: the switch stacks only when the row is narrow for its text (200 % text) */
+  .prow { container: prow / inline-size; padding: 0 12px 4px; }
+  @container prow (max-width: 230px) { .prow .seg2 { width: 100%; grid-template-columns: 1fr; } }
+  .prow .wr { border-top: 0; }
+  .prow .again { justify-self: start; }
+  .pall-card { padding: 4px 12px; }
+  .pall { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 56px; padding: 6px 0; border: 0; background: none;
+          font: inherit; color: inherit; text-align: left; cursor: pointer; }
+  .pall .ptx { display: grid; }
+  .pall .pal { font-size: 16px; line-height: 22px; font-weight: 600; }
+  .pall .psub { font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .pall .par { color: var(--secondary-text-color); font-size: 20px; }
+  .pall:focus-visible, .prow .wu:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: 8px; }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+`;
+var purHomeCss = `
+  .pline .ts { white-space: normal; overflow-wrap: break-word; }
+`;
+
 // src/model.ts
 var METRICS = {
   co2: { key: "co2", label: "CO₂", unit: "ppm", level: (v) => v >= 2000 ? "warning" : v >= 1000 ? "caution" : "ok", word: () => "high" },
@@ -141,8 +398,13 @@ function validate(config) {
       throw new Error("home-glass-card: layout nav needs `tabs`, each with name, icon and path");
     return c;
   }
+  if (c?.layout === "purifier") {
+    return { layout: "purifier", rooms: [], hours: typeof c.hours === "number" ? c.hours : undefined, purifiers: purifierConfig(c) };
+  }
   if (!c || !Array.isArray(c.rooms) || c.rooms.length === 0)
     throw new Error("home-glass-card: add at least one entry under `rooms`");
+  if (c.purifiers !== undefined)
+    c.purifiers = { ...purifierConfig({ all: true, items: c.purifiers?.items }), path: c.purifiers?.path };
   if (c.windows !== undefined && (!Array.isArray(c.windows.items) || c.windows.items.some((w) => !w || typeof w.id !== "string" || typeof w.entity !== "string" || typeof w.name !== "string")))
     throw new Error("home-glass-card: `windows.items` needs an id, entity and name for each window");
   for (const r of c.rooms)
@@ -160,7 +422,8 @@ function watched(config) {
     ...(config.system ?? []).map((w) => w.entity),
     ...[config.weather, ...actionsOf(config).map((a) => a.script)].filter((e) => !!e),
     ...(config.windows?.items ?? []).flatMap((w) => [w.entity, w.log].filter((e) => !!e)),
-    ...[config.outdoor?.level, config.outdoor?.average, config.outdoor?.latest, config.outdoor?.log].filter((e) => !!e)
+    ...[config.outdoor?.level, config.outdoor?.average, config.outdoor?.latest, config.outdoor?.log].filter((e) => !!e),
+    ...(config.purifiers?.items ?? []).flatMap((p) => [p.fan, p.mode, p.paused, p.resume].filter((e) => !!e))
   ];
 }
 function actionsOf(config) {
@@ -620,9 +883,9 @@ function roomsBlock(v) {
   }).join("")}</div>`;
 }
 var tile = (go, ic, name, state, label, cls = "") => `<button class="tile ${cls}" data-go="${go}" aria-label="${esc(label)}">${icon(ic)}<span class="tx"><span class="tn">${esc(name)}</span><span class="ts">${state}</span></span></button>`;
-function renderHome(v, config, activity = "", windows, outdoor) {
+function renderHome(v, config, activity = "", windows, outdoor, purifiers = "") {
   const statusGo = config.status_path ? "path:" + config.status_path : "";
-  let tiles = windows?.open ? windows.html : "";
+  let tiles = purifiers + (windows?.open ? windows.html : "");
   if (v.lights) {
     const n = v.lights.on.length;
     tiles += tile(v.lights.path ? "path:" + v.lights.path : "", n ? "mdi:lightbulb-group" : "mdi:lightbulb-group-off-outline", "Lights", n ? `${n} on` : "All off", n ? `Lights: ${n} on, ${v.lights.on.join(", ")}` : "Lights: all off", n ? "on" : "");
@@ -847,12 +1110,12 @@ function tileText(states, now) {
   return { text, spoken, open: true };
 }
 function renderWindowsTile(t) {
-  return `<button class="tile${t.open ? " full" : ""}" data-go="sheet:windows" aria-label="${esc(t.spoken)}"><span class="ic"><ha-icon icon="${t.open ? "mdi:window-open" : "mdi:window-closed"}"></ha-icon></span><span class="tx"><span class="tn">Windows</span><span class="ts">${dots(t.text)}</span></span></button>`;
+  return `<button class="tile${t.open ? " full" : ""}" data-go="sheet:windows" aria-label="${esc(t.spoken)}"><span class="ic"><ha-icon icon="${t.open ? "mdi:window-open" : "mdi:window-closed"}"></ha-icon></span><span class="tx"><span class="tn">Windows</span><span class="ts">${dots2(t.text)}</span></span></button>`;
 }
-var NB = " ";
-var dots = (x) => esc(x).replace(/ · /g, `${NB}· `).replace(/(\d) (min|h|s|AM|PM)\b/g, `$1${NB}$2`);
+var NB2 = " ";
+var dots2 = (x) => esc(x).replace(/ · /g, `${NB2}· `).replace(/(\d) (min|h|s|AM|PM)\b/g, `$1${NB2}$2`);
 var voice = (s) => `${s.cfg.label ?? s.cfg.name}`;
-function switchHtml(s, ui) {
+function switchHtml2(s, ui) {
   const busy = ui.saving?.id === s.cfg.id;
   const part = (to, word) => {
     const on = s.state === to;
@@ -874,15 +1137,15 @@ function fixChoices(s) {
 function renderWindowsSheet(states, ui, now) {
   const rows = states.map((s) => {
     const st = ui.status?.id === s.cfg.id ? ui.status : undefined;
-    const status = st ? `<span class="wsl"><span class="wst">${dots(st.text)}</span>${st.kind === "saved" && st.ofs?.length ? `<button class="wu" data-go="win-undo:${esc(s.cfg.id)}" aria-label="Undo: ${esc(st.text)}">Undo</button>` : ""}</span>` : "";
-    return `<div class="wr" data-win="${esc(s.cfg.id)}"><span class="wt"><span class="wn">${dots(s.cfg.label ?? s.cfg.name)}</span><span class="ws">${dots(stateText(s, now))}</span>${s.line ? `<span class="wlc">${dots(s.line)}</span>` : ""}</span>${switchHtml(s, ui)}${status}</div>`;
+    const status = st ? `<span class="wsl"><span class="wst">${dots2(st.text)}</span>${st.kind === "saved" && st.ofs?.length ? `<button class="wu" data-go="win-undo:${esc(s.cfg.id)}" aria-label="Undo: ${esc(st.text)}">Undo</button>` : ""}</span>` : "";
+    return `<div class="wr" data-win="${esc(s.cfg.id)}"><span class="wt"><span class="wn">${dots2(s.cfg.label ?? s.cfg.name)}</span><span class="ws">${dots2(stateText(s, now))}</span>${s.line ? `<span class="wlc">${dots2(s.line)}</span>` : ""}</span>${switchHtml2(s, ui)}${status}</div>`;
   }).join("");
   const under = ui.over ? ' aria-hidden="true" inert' : "";
   return `<div class="sh wsh${ui.over ? " covered" : ""}"><div class="shh"${under}><h2 id="sh-t" tabindex="-1">Windows</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb"${under}><p class="wnote">A record only: nothing moves the window. Tap when you open or close one.</p>${rows}<button class="flink" data-go="win-fix:open">Something not right? Fix the record<span aria-hidden="true"> ›</span></button></div>${ui.over ? overHtml(states, ui.over, now) : ""}</div>`;
 }
 var WIN_LIVE = '<p class="vh wlive" aria-live="polite"></p>';
 function overHtml(states, o, now) {
-  const row = (go, text, sub) => `<button class="oc" data-go="${esc(go)}"><span class="ocn">${dots(text)}</span>${sub ? `<span class="ocs">${dots(sub)}</span>` : ""}</button>`;
+  const row = (go, text, sub) => `<button class="oc" data-go="${esc(go)}"><span class="ocn">${dots2(text)}</span>${sub ? `<span class="ocs">${dots2(sub)}</span>` : ""}</button>`;
   let body;
   let back;
   if (o.step === "pick") {
@@ -891,7 +1154,7 @@ function overHtml(states, o, now) {
   } else {
     const s = states.find((x) => x.cfg.id === o.id);
     back = `<button class="back" data-go="win-fix:back">‹ Back</button>`;
-    body = `<p class="slq"><b>${dots(s.cfg.label ?? s.cfg.name)}</b><br>Recorded ${s.state === "open" ? "open" : "closed"}. What did you find?</p>${fixChoices(s).map((c) => row(`win-fix:do:${s.cfg.id}:${c.fix}`, c.text, c.sub)).join("")}`;
+    body = `<p class="slq"><b>${dots2(s.cfg.label ?? s.cfg.name)}</b><br>Recorded ${s.state === "open" ? "open" : "closed"}. What did you find?</p>${fixChoices(s).map((c) => row(`win-fix:do:${s.cfg.id}:${c.fix}`, c.text, c.sub)).join("")}`;
   }
   return `<div class="ovl" data-go="win-fix:close"></div><div class="slide" role="dialog" aria-modal="true" aria-labelledby="sl-t"><div class="grab" aria-hidden="true"></div><div class="slh">${back}<h3 id="sl-t" tabindex="-1">Fix the record</h3><span aria-hidden="true"></span></div><div class="slb">${body}</div></div>`;
 }
@@ -967,8 +1230,8 @@ var GONE_AFTER = 5 * 60000;
 var UNIT = "µg/m³";
 var SPOKEN_UNIT = "micrograms per cubic metre";
 var r0 = (x) => String(Math.round(x));
-var NB2 = " ";
-var nb = (html) => html.replace(/ · /g, `${NB2}· `).replace(/(\d) (AM|PM|min|h)\b/g, `$1${NB2}$2`);
+var NB3 = " ";
+var nb = (html) => html.replace(/ · /g, `${NB3}· `).replace(/(\d) (AM|PM|min|h)\b/g, `$1${NB3}$2`);
 var sayOut = (t) => t.replace(/PM2\.5/g, "PM 2.5").replace(/30-min\b/g, "30-minute").replace(/\b1 min\b/g, "1 minute").replace(/(\d) min\b/g, "$1 minutes").replace(/\b1 h\b/g, "1 hour").replace(/(\d) h\b/g, "$1 hours");
 var num = (x) => typeof x === "number" && Number.isFinite(x) ? x : typeof x === "string" && x.trim() !== "" && Number.isFinite(+x) ? +x : undefined;
 function levelSince(rows, level) {
@@ -1161,6 +1424,8 @@ function parseEntries(rows, source, opts = {}) {
       const ss = v.opt === 1 || v.state_source === "optimistic" ? "optimistic" : v.state_source === "poll" ? "poll" : undefined;
       if (ss)
         c.ss = ss;
+      if (v.paused === 1 && c.to !== "Off" && c.to !== "Offline")
+        c.whilePaused = true;
       out.push(c);
     } else if (v.t === "plan" && str("req"))
       out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source, raw });
@@ -1180,7 +1445,25 @@ function parseEntries(rows, source, opts = {}) {
     else if (v.t === "win" && (v.to === "open" || v.to === "closed")) {
       const ms = (k) => typeof v[k] === "number" ? v[k] * 1000 : undefined;
       out.push({ kind: "win", time, to: v.to, how: str("how") || "now", by: str("by"), who: str("who"), name: str("name"), nb: ms("nb"), of: ms("of"), at: ms("at") ?? time, source, raw });
-    } else if (v.t === "start" && v.v && typeof v.v === "object") {
+    } else if (v.t === "mode" && str("to"))
+      out.push({
+        kind: "mode",
+        time,
+        from: str("from"),
+        to: str("to"),
+        why: str("why"),
+        by: str("by"),
+        who: str("who"),
+        name: str("name"),
+        of: typeof v.of === "number" ? v.of * 1000 : undefined,
+        ofCid: str("of_cid") || undefined,
+        at: typeof v.at === "number" ? v.at * 1000 : time,
+        cid: str("cid") || undefined,
+        ok: typeof v.ok === "number" ? v.ok : undefined,
+        source,
+        raw
+      });
+    else if (v.t === "start" && v.v && typeof v.v === "object") {
       const ver = Object.fromEntries(Object.entries(v.v).filter((x) => typeof x[1] === "string"));
       out.push({ kind: "start", time, by: str("by"), v: ver, source, raw });
     }
@@ -1192,6 +1475,8 @@ function parseEntries(rows, source, opts = {}) {
 }
 function fulfils(e, to) {
   const w = askText(e).toLowerCase();
+  if (e.req === "off")
+    return to === "Off";
   if (w.includes("plasmawave off"))
     return !to.includes("PlasmaWave") && to !== "Off" && to !== "Offline";
   if (w.endsWith("auto") || w.includes("(auto)"))
@@ -1278,12 +1563,37 @@ function pairEntries(entries, now, windowMs = 360000) {
   for (const e of entries)
     if (e.kind === "lvl")
       items.push({ kind: "lvl", entry: e });
+  const undos = entries.filter((e) => e.kind === "mode" && e.why === "undo");
+  for (const e of entries)
+    if (e.kind === "mode" && e.why !== "undo")
+      items.push({ kind: "mode", entry: e, undone: undos.find((u) => u.source === e.source && (!!u.ofCid && u.ofCid === e.cid || u.of !== undefined && Math.abs(u.of - e.at) < 1)) });
   for (const e of entries)
     if (e.kind === "nudge") {
       const o = e.since === undefined ? undefined : entries.find((w) => w.kind === "win" && w.source === e.source && w.to === "open" && (Math.abs(w.at - e.since) < 1 || w.of !== undefined && Math.abs(w.of - e.since) < 1));
       items.push({ kind: "nudge", entry: e, found: o?.kind === "win" && o.how === "found" });
     }
-  return items.sort((a, b) => itemTime(b) - itemTime(a));
+  const folded = new Set;
+  const near = (m, by, before, after) => items.find((c) => c.kind === "cmd" && !folded.has(c) && c.entry.by === by && c.entry.source === m.source && !!m.cid && c.entry.d?.cid === m.cid) ?? items.find((c) => c.kind === "cmd" && !folded.has(c) && c.entry.by === by && c.entry.why !== "again" && c.entry.source === m.source && (!m.cid || !c.entry.d?.cid) && c.entry.time >= m.time - before && c.entry.time <= m.time + after);
+  for (const m of items) {
+    if (m.kind !== "mode")
+      continue;
+    const e = m.entry;
+    if (e.why === "pause" || e.why === "resume" || e.why === "not_resumed") {
+      const c = e.why === "pause" ? near(e, "purifier_pause", 5000, 120000) : near(e, "purifier_resume", e.why === "resume" ? 240000 : 600000, 5000);
+      if (c) {
+        const note = describe(c).note;
+        m.applied = e.why === "not_resumed" ? "" : e.why === "resume" ? e.ok === 0 ? "no report from the purifier in 3 min; restored anyway" : note ? `on in Auto, ${note}` : "turning on" : note;
+        folded.add(c);
+      }
+    }
+    const u = m.undone;
+    if (u) {
+      const c = e.why === "pause" ? near(u, "purifier_resume", 240000, 5000) : near(u, "purifier_pause", 5000, 120000);
+      if (c)
+        folded.add(c);
+    }
+  }
+  return items.filter((i) => !folded.has(i)).sort((a, b) => itemTime(b) - itemTime(a));
 }
 function winItems(entries) {
   const out = [];
@@ -1424,9 +1734,12 @@ function classifyCause(why) {
     return { kind: "connection", label: "Connection", text: "" };
   return { kind: "other", label: "", text: cap(w) };
 }
-var REQ = { auto: "Auto", medium: "Medium", high: "High", turbo: "Turbo", plasmawave_off: "PlasmaWave off", clear: "Clear alert" };
+var REQ = { off: "Turn off", auto: "Auto", medium: "Medium", high: "High", turbo: "Turbo", plasmawave_off: "PlasmaWave off", clear: "Clear alert" };
 var REF = { EU: "EU limit", WHO: "WHO", "WHO-IT3": "WHO interim target", "AQHI+": "Canada AQHI+" };
 var WHY = {
+  pause: "Off, paused",
+  again: "Turn it off again (paused)",
+  resume: "Back to automatic",
   fan_off: "Was switched off; purifiers are kept on",
   plasmawave: "PlasmaWave is always kept off",
   night_cap: "Night: bedrooms stay quiet",
@@ -1453,7 +1766,7 @@ function heldText(d) {
     return "waiting for the purifier's report";
   return "";
 }
-var BY = { pm25_auto: "Purifier speed", air_control: "Air control", watchdog: "Air control watchdog" };
+var BY = { pm25_auto: "Purifier speed", air_control: "Air control", watchdog: "Air control watchdog", purifier_pause: "Purifiers tab", purifier_resume: "Purifiers tab" };
 var num2 = (x) => typeof x === "number" ? Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10) : "";
 function askText(e) {
   const d = e.d ?? {};
@@ -1533,7 +1846,13 @@ function cmdWas(e, c) {
 }
 var obsWhat = (o) => o.dir === "down" ? backDown(readingLabel(o.what)) : rose(readingLabel(o.what));
 var obsDetail = (o) => o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
+var CONTROL = { active: "Air control", shadow: "Purifier speed", fallback: "Fallback (Winix Auto)", off: "off" };
 function describe(i) {
+  if (i.kind === "mode") {
+    const e = i.entry;
+    const what = i.undone ? e.why === "pause" ? "Paused and undone" : "Back to automatic and undone" : e.why === "pause" ? "Off, paused" : e.why === "resume" ? `Back to automatic: ${CONTROL[e.to] ?? e.to}` : e.why === "not_resumed" ? "Back to automatic didn't finish" : `Automatic control: ${CONTROL[e.to] ?? e.to} (was ${CONTROL[e.from] ?? e.from})`;
+    return { tone: "normal", flag: "", what, cause: { kind: e.by === "user" ? "person" : "other", label: "", text: [e.by === "automation" && e.name === "purifier_paused_reminder" ? "From the reminder" : winWho(e), e.why === "elsewhere" ? "pause ended" : e.why === "not_resumed" ? "still off, paused" : "", i.applied].filter(Boolean).join(" · ") }, by: "", note: "", time: e.time, source: e.source };
+  }
   if (i.kind === "lvl") {
     const e = i.entry;
     const what = e.to === "caution" || e.to === "warning" ? `${OUT_WORDS[e.to].word}: ${OUT_WORDS[e.to].what}` : e.to === "missing" ? `Outdoor reading missing${e.last !== undefined ? ` since ${clock(e.last)}` : ""}` : "Back within limits";
@@ -1543,6 +1862,8 @@ function describe(i) {
     const why = { smoky: `Outdoor ${OUT_WORDS.warning.what}${i.entry.avg !== undefined ? ` · 30-min average ${Math.round(i.entry.avg)}` : ""}`, cold: "Cold outside", cool: "Cool outside", dry: "Dry air inside" };
     const e = i.entry;
     const open = e.since !== undefined ? ` ${i.found ? "at least " : ""}${duration(e.time - e.since)}` : e.min ? ` ${duration(e.min * 60000)} or more` : "";
+    if (e.why === "paused")
+      return { tone: "normal", flag: "", what: `Reminder sent: Purifier off, paused${e.since !== undefined ? ` ${duration(e.time - e.since)}` : ""}`, cause: { kind: "other", label: "", text: "" }, by: "", note: "", time: e.time, source: e.source };
     return { tone: "normal", flag: "", what: `Reminder sent: Window open${open}`, cause: { kind: "other", label: "", text: why[e.why] ?? "" }, by: "", note: "", time: e.time, source: e.source };
   }
   if (i.kind === "win") {
@@ -1568,6 +1889,8 @@ function describe(i) {
   }
   if (i.kind === "chg") {
     const c = i.entry;
+    if (c.whilePaused)
+      return { tone: "normal", flag: "", what: `On while paused: ${c.to}`, cause: { kind: "outside", label: "", text: "Winix app or unit" }, by: "", note: "", time: c.time, source: c.source };
     return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", was: previousState(c), time: c.time, source: c.source };
   }
   const c = i.entry;
@@ -1794,7 +2117,7 @@ var itemKey = (i) => {
   return `${e.source ?? ""}|${e.time}|${i.kind}`;
 };
 function tierOf(i, m, r = describe(i)) {
-  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || i.kind === "lvl" || r.tone === "unconfirmed")
+  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || i.kind === "lvl" || i.kind === "mode" || r.tone === "unconfirmed")
     return "quiet";
   if (r.level || r.tone === "alert" || r.tone === "waiting")
     return "prominent";
@@ -1814,7 +2137,7 @@ function tierOf(i, m, r = describe(i)) {
 var RUN_GAP = 15 * 60000;
 var RUN_SPAN = 60 * 60000;
 var FLIP = 60000;
-var isAuto = (c) => causeOf(c).kind === "auto";
+var isAuto2 = (c) => causeOf(c).kind === "auto";
 function runSteps(members) {
   return members.filter((c, k) => {
     const next = members[k + 1];
@@ -1860,7 +2183,7 @@ function collapseRuns(items, metaOf) {
     }
     if (!purifiers.has(src) || i.kind === "plan")
       continue;
-    if (i.kind !== "chg" || !isAuto(i.entry)) {
+    if (i.kind !== "chg" || !isAuto2(i.entry)) {
       close(src);
       continue;
     }
@@ -1903,6 +2226,12 @@ var segs = (place, detail) => {
 function renderRow(i, m, withRoom = true) {
   if (i.kind === "win" || i.kind === "nudge")
     return renderWinRow(i, m, withRoom);
+  if (i.kind === "mode") {
+    const r = describe(i);
+    const sub = segs(withRoom ? m.room : "", r.cause.text);
+    const spoken = [`Purifier, ${m.room}`, r.what, r.cause.text, clock(r.time)].filter(Boolean).join(". ");
+    return `<li class="ev quiet"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(r.what)}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
+  }
   if (i.kind === "lvl") {
     const r = describe(i);
     const sub = segs(withRoom ? m.room : "", r.cause.text);
@@ -1933,9 +2262,10 @@ function renderRow(i, m, withRoom = true) {
 }
 function renderWinRow(i, m, withRoom) {
   const r = describe(i);
-  const what = r.what.replace(/\bWindow\b/, m.device || "Window");
+  const purifier = r.what.startsWith("Reminder sent: Purifier");
+  const what = purifier ? r.what.replace("Purifier", `${m.room} purifier`) : r.what.replace(/\bWindow\b/, m.device || "Window");
   const sub = segs(withRoom ? m.room : "", r.cause.text);
-  const spoken = sayOut([`Window, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", "));
+  const spoken = sayOut([`${purifier ? "Purifier" : "Window"}, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", "));
   return `<li class="ev quiet win"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(what)}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
 }
 function dayHeading(ms, now) {
@@ -2003,6 +2333,8 @@ function wasNotes(c, now, named) {
 }
 function eventRecords(i, windowMs = 360000, now = Date.now()) {
   const ask = (e) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  if (i.kind === "mode")
+    return [{ t: i.entry.time, kind: "Control", text: describe(i).what, note: describe(i).cause.text || undefined }];
   if (i.kind === "lvl")
     return [{ t: i.entry.time, kind: "Outdoor level", text: describe(i).what, note: describe(i).cause.text || undefined }];
   if (i.kind === "nudge")
@@ -2179,6 +2511,7 @@ function buildStories(entries, items, metaOf, now, windowStart, opts = {}) {
       return (k === "unit" || k === "outside") && !cmds.some((e) => c.time >= e.time && c.time - e.time <= VERDICT_MS);
     };
     const trigger = (e) => (e.kind === "cmd" || e.kind === "plan") && away(e) && !(e.kind === "plan" && e.d?.held === "satisfied") || e.kind === "chg" && person(e) && !isAutoState(e.to) && e.to !== "Off" && e.to !== "Offline" || e.kind === "chg" && windowStart !== undefined && e.time <= windowStart + 1000 && !!parseActivity(e.to) && !isAutoState(e.to);
+    const pausing = (c) => c.trigger.kind === "cmd" && c.trigger.why === "pause";
     let cur;
     const startOf = (t) => Math.min(t, ...air.filter((a) => a.open <= t && (a.close ?? Infinity) >= t).map((a) => a.open));
     const over = (c, t) => {
@@ -2233,9 +2566,32 @@ function buildStories(entries, items, metaOf, now, windowStart, opts = {}) {
       const wins = windowSteps(entries, meta, s, now);
       s.steps = [...s.steps, ...wins.steps].sort((a, b) => a.t - b.t);
       s.windowGap = wins.gap;
+      const modes = P.filter((e) => e.kind === "mode" && e.time >= start - 60000 && e.time <= until);
+      for (const e of modes) {
+        const title = e.why === "pause" ? "Off, paused" : e.why === "resume" ? `Back to automatic: ${CONTROL[e.to] ?? e.to}` : e.why === "undo" ? `Undone: ${e.to === "off" ? "off, paused" : "back to automatic"}` : e.why === "not_resumed" ? "Back to automatic didn't finish" : `Automatic control: ${CONTROL[e.to] ?? e.to}${e.why === "elsewhere" ? ", pause ended" : ""}`;
+        s.steps.push({ t: e.time, kind: "person", name: title, what: m.device || "Purifier", notes: [winWho(e)], records: [{ e, label: title }] });
+      }
+      s.steps.sort((a, b) => a.t - b.t);
+      const p = modes.find((e) => e.why === "pause");
+      const r = p && modes.find((e) => (e.why === "resume" || e.why === "elsewhere" || e.why === "undo" && e.to !== "off") && e.time > p.time);
+      if (p) {
+        s.pauseGap = (r?.time ?? until) - p.time;
+        s.pauseBack = r?.time;
+      }
       return s;
     };
     for (const e of P) {
+      if (cur && e.kind === "mode" && (e.why === "resume" || e.why === "elsewhere" || e.why === "undo" && e.to !== "off")) {
+        cur.resumed = true;
+        const last = [...cur.members].reverse().find((x) => x.kind === "chg");
+        if (!last || isAutoState(last.to)) {
+          cur.members.push(e);
+          close(cur, e.time, "auto");
+          continue;
+        }
+      }
+      if (cur?.resumed && e.kind === "mode" && e.why === "pause")
+        close(cur, e.time - 1, "person");
       if (cur) {
         const x = over(cur, e.time);
         if (x)
@@ -2253,7 +2609,8 @@ function buildStories(entries, items, metaOf, now, windowStart, opts = {}) {
         cur.inAuto ??= e.time;
       if (e.kind !== "chg")
         continue;
-      if (person(e)) {
+      const inPause = pausing(cur) && !cur.resumed;
+      if (person(e) && !inPause) {
         close(cur, e.time, "person");
         if (trigger(e))
           cur = { trigger: e, start: e.time, members: [e] };
@@ -2263,10 +2620,12 @@ function buildStories(entries, items, metaOf, now, windowStart, opts = {}) {
         close(cur, e.time, "offline");
         continue;
       }
-      if (e.to === "Off") {
+      if (e.to === "Off" && !pausing(cur)) {
         close(cur, e.time, "off");
         continue;
       }
+      if (isAutoState(e.to) && inPause)
+        continue;
       if (isAutoState(e.to)) {
         if (echo(e))
           cur.echoAuto ??= e.time;
@@ -2562,9 +2921,14 @@ function storyFor(i, stories) {
   }
   if (i.kind === "run")
     return i.members.map(own).find(Boolean);
+  if (i.kind === "mode")
+    return own(i.entry) ?? stories.find((s) => s.steps.some((st) => st.records.some((r) => r.e === i.entry)));
   return own(i.entry);
 }
 function storySummary(s, items, now) {
+  if (s.pauseGap !== undefined) {
+    return s.pauseBack !== undefined ? `Paused ${duration(s.pauseGap)} · back to automatic ${clock(s.pauseBack)}` : `Paused ${duration(s.pauseGap)} so far`;
+  }
   const parts = [];
   for (const a of s.air) {
     const top = a.up ? a.up.to : a.down ? a.down.from : undefined;
@@ -2657,8 +3021,8 @@ var storyCss = `
     .story .shh { border-bottom: 1px solid var(--divider-color); flex-wrap: wrap; }
   }
 `;
-var NB3 = " ";
-var dots2 = (x) => esc(x).replace(/ · /g, `${NB3}· `).replace(/\b(WHO|EU|UBA) (\d)/g, `$1${NB3}$2`).replace(/(\d) (µg\/m³|s\b|min\b|h\b|AM\b|PM\b)/g, `$1${NB3}$2`).replace(/\b(usual|at) (\d|once)/g, `$1${NB3}$2`).replace(/(\d{1,2}:\d{2}–\d{1,2}:\d{2}(?:\u00a0[AP]M)?)/g, `<span class="nb">$1</span>`);
+var NB4 = " ";
+var dots3 = (x) => esc(x).replace(/ · /g, `${NB4}· `).replace(/\b(WHO|EU|UBA) (\d)/g, `$1${NB4}$2`).replace(/(\d) (µg\/m³|s\b|min\b|h\b|AM\b|PM\b)/g, `$1${NB4}$2`).replace(/\b(usual|at) (\d|once)/g, `$1${NB4}$2`).replace(/(\d{1,2}:\d{2}–\d{1,2}:\d{2}(?:\u00a0[AP]M)?)/g, `<span class="nb">$1</span>`);
 var FOLD_MIN = 3;
 function renderStorySheet(s, i, items, now, days = 10) {
   const r = describe(i);
@@ -2684,13 +3048,13 @@ function renderStorySheet(s, i, items, now, days = 10) {
   const li = (st, k) => {
     const quiet = st.quiet ? "q" : "";
     const isHere = k === here;
-    const head = st.name ? `<span class="rk">${dots2(st.name)}${isHere ? `<span>${NB3}· This row</span>` : ""}</span>` : isHere ? `<span class="rk">This row</span>` : "";
+    const head = st.name ? `<span class="rk">${dots3(st.name)}${isHere ? `<span>${NB4}· This row</span>` : ""}</span>` : isHere ? `<span class="rk">This row</span>` : "";
     const lead = /^(Not applied|Not confirmed|Not sent|Slow|Failed|Waiting):/.test(st.what);
     const said = st.spoken ?? `${clockS2(st.t)}. ${say(!st.name ? st.what : lead ? `${st.what}. ${st.name}` : `${st.name}: ${st.what}`)}.${st.notes.map((n) => ` ${say(n)}.`).join("")}`;
     const spoken = isHere ? said.replace(/^[^.]*\. /, `${clockS2(st.t)}, this row. `) : said;
     const cls = [quiet, isHere ? "here" : ""].filter(Boolean).join(" ");
     const f = fold[k] >= 0 ? ` data-fold="${fold[k]}" hidden` : "";
-    return `<li${cls ? ` class="${cls}"` : ""}${isHere ? ' aria-current="step"' : ""}${f}><span class="vh">${esc(spoken)}</span><span class="rt" aria-hidden="true">${esc(clockS2(st.t))}</span><span class="rb" aria-hidden="true">${head}<span class="rx">${dots2(st.what)}</span>${st.notes.map((n) => `<span class="rn">${dots2(n)}</span>`).join("")}</span></li>`;
+    return `<li${cls ? ` class="${cls}"` : ""}${isHere ? ' aria-current="step"' : ""}${f}><span class="vh">${esc(spoken)}</span><span class="rt" aria-hidden="true">${esc(clockS2(st.t))}</span><span class="rb" aria-hidden="true">${head}<span class="rx">${dots3(st.what)}</span>${st.notes.map((n) => `<span class="rn">${dots3(n)}</span>`).join("")}</span></li>`;
   };
   let html = "";
   for (let k = 0;k < steps.length; k++) {
@@ -2699,13 +3063,13 @@ function renderStorySheet(s, i, items, now, days = 10) {
       const last = steps.findLastIndex((_, x) => fold[x] === gid);
       const n = last - k + 1;
       const text = `${n} changes by Winix Auto, ${clockRange(steps[k].t, steps[last].t)}`;
-      html += `<li class="q fold"><span class="rt">${esc(clockS2(steps[k].t))}</span><span class="rb"><span class="rx">${dots2(text)}</span><button class="more" data-go="fold:${gid}" data-n="${n}">Show all ${n}</button></span></li>`;
+      html += `<li class="q fold"><span class="rt">${esc(clockS2(steps[k].t))}</span><span class="rb"><span class="rx">${dots3(text)}</span><button class="more" data-go="fold:${gid}" data-n="${n}">Show all ${n}</button></span></li>`;
     }
     html += li(steps[k], k);
   }
-  const top = `<div class="stm"><p class="shsub">${dots2(place)}</p><p class="shwas"><span aria-hidden="true">${dots2(summary)}</span><span class="vh">${esc(say(summary))}</span></p></div>`;
-  const lines = (s.cut ? `<p class="stn">Earlier steps are older than ${days} days.</p>` : "") + (!s.mixed ? `<p class="stn">Linked by time, not by record.</p>` : "") + (s.windowGap ? `<p class="stn">A window may have been open during this: it wasn't recorded.</p>` : "");
-  return `<div class="sh story"><div class="shh"><h2 id="sh-t" tabindex="-1">${dots2(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${top}${lines}<ol class="st" aria-label="Steps">${html}</ol>${details(s)}</div></div>`;
+  const top = `<div class="stm"><p class="shsub">${dots3(place)}</p><p class="shwas"><span aria-hidden="true">${dots3(summary)}</span><span class="vh">${esc(say(summary))}</span></p></div>`;
+  const lines = (s.cut ? `<p class="stn">Earlier steps are older than ${days} days.</p>` : "") + (!s.mixed ? `<p class="stn">Linked by time, not by record.</p>` : "") + (s.windowGap ? `<p class="stn">A window may have been open during this: it wasn't recorded.</p>` : "") + (s.pauseGap !== undefined ? `<p class="stn">Automatic control paused for ${dots3(duration(s.pauseGap))}: no plans or commands.</p>` : "");
+  return `<div class="sh story"><div class="shh"><h2 id="sh-t" tabindex="-1">${dots3(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${top}${lines}<ol class="st" aria-label="Steps">${html}</ol>${details(s)}</div></div>`;
 }
 function details(s) {
   const v = s.versions;
@@ -2720,9 +3084,9 @@ function details(s) {
       fields = e.raw ?? "";
     }
     const spoken = `${label}, ${clockMs(e.time)}. ${idText}. Record: ${fields}.`;
-    return `<div class="raw"><span class="vh">${esc(spoken)}</span><span class="rh" aria-hidden="true">${dots2(`${clockMs(e.time)} · ${label}`)}</span><span class="ri" aria-hidden="true">${dots2(idText)}</span><code class="rj" aria-hidden="true">${esc(e.raw ?? "").replace(/,/g, ",<wbr>")}</code></div>`;
+    return `<div class="raw"><span class="vh">${esc(spoken)}</span><span class="rh" aria-hidden="true">${dots3(`${clockMs(e.time)} · ${label}`)}</span><span class="ri" aria-hidden="true">${dots3(idText)}</span><code class="rj" aria-hidden="true">${esc(e.raw ?? "").replace(/,/g, ",<wbr>")}</code></div>`;
   }));
-  return `<button class="dt" data-go="details:" aria-expanded="false" aria-controls="st-dt"><span>Details</span><ha-icon icon="mdi:chevron-down"></ha-icon></button><div class="dts" id="st-dt" hidden><p class="ver"><span class="vk">Versions</span>${ver.map((x) => `<span class="vv">${dots2(x)}</span>`).join("")}</p>${rows.join("")}</div>`;
+  return `<button class="dt" data-go="details:" aria-expanded="false" aria-controls="st-dt"><span>Details</span><ha-icon icon="mdi:chevron-down"></ha-icon></button><div class="dts" id="st-dt" hidden><p class="ver"><span class="vk">Versions</span>${ver.map((x) => `<span class="vv">${dots3(x)}</span>`).join("")}</p>${rows.join("")}</div>`;
 }
 
 // src/activity.ts
@@ -3247,6 +3611,8 @@ class HomeGlassCard extends HTMLElement {
         d.querySelector("#sh-t")?.focus();
       } else if (kind === "win-set" || kind === "win-undo" || kind === "win-fix") {
         this.onWindow(kind, arg);
+      } else if (kind === "pur-set" || kind === "pur-undo" || kind === "pur-again" || kind === "pur-all") {
+        this.onPurifier(go);
       } else if (kind === "sheet") {
         const d = this.root.querySelector("dialog.sheet");
         if (!d || !this._hass || !this.config)
@@ -3526,6 +3892,101 @@ class HomeGlassCard extends HTMLElement {
     } else
       st.ofs = ofs;
   }
+  purUi = {};
+  purTimer;
+  purKey = [];
+  purArrived = "";
+  purEntryCache = new Map;
+  purRows(log) {
+    if (!log)
+      return [];
+    const v = this.feed?.buf.ver[log] ?? -1;
+    const c = this.purEntryCache.get(log);
+    if (c && c.v === v)
+      return c.rows;
+    const rows = parseEntries(this.hist[log] ?? [], log);
+    this.purEntryCache.set(log, { v, rows });
+    return rows;
+  }
+  purStates() {
+    const h = this._hass;
+    if (!h)
+      return [];
+    const st = h.states;
+    return (this.config?.purifiers?.items ?? []).map((c) => purState(c, st, this.purRows(c.log)));
+  }
+  purRowsOf = (room) => this.purRows(this.config?.purifiers?.items.find((x) => x.room === room)?.log);
+  purifierKey() {
+    const items = this.config?.purifiers?.items ?? [];
+    return [this.purUi, Math.floor(Date.now() / 60000), ...items.flatMap((c) => [c.fan, c.mode, c.paused, c.resume].map((e) => e ? this._hass?.states[e] : undefined)), ...items.map((c) => c.log ? this.feed?.buf.ver[c.log] ?? -1 : -1)];
+  }
+  purifierChanged() {
+    const next = purSettle(this.purUi, this.purStates(), this.purRowsOf);
+    if (next !== this.purUi) {
+      if (!next.saving)
+        clearTimeout(this.purTimer);
+      this.purUi = next;
+    }
+    const k = this.purifierKey();
+    if (k.length === this.purKey.length && k.every((x, i) => x === this.purKey[i]))
+      return;
+    this.renderPurifier();
+  }
+  renderPurifier() {
+    const p = this.config?.purifiers;
+    if (!p || !this._hass)
+      return;
+    this.purKey = this.purifierKey();
+    const states = this.purStates();
+    const region = this.frame(`<style>${windowsCss}${purifierCss}</style>`, "pr", false);
+    if (!this.root.querySelector(".plive"))
+      region.insertAdjacentHTML("afterend", PUR_LIVE);
+    const had = this.root.activeElement?.dataset?.go;
+    morphInto(region, p.all ? renderPurifierAll(states, this.purUi) : states[0] ? renderPurifierRow(states[0], this.purUi, Date.now()) : "");
+    const active = this.root.activeElement;
+    if ((!active || !active.isConnected) && had)
+      this.root.querySelector(`[data-go="${CSS.escape(had)}"]`)?.focus();
+    if (this.purUi.announce) {
+      const live = this.root.querySelector(".plive");
+      if (live)
+        announce(live, this.purUi.announce, (fn) => requestAnimationFrame(fn));
+      this.purUi = { ...this.purUi, announce: undefined };
+    }
+    this.purArrive();
+  }
+  purArrive() {
+    if (!this.isConnected || !purArriving(location.search, location.href, this.purArrived, this.config?.purifiers))
+      return;
+    this.purArrived = location.href;
+    requestAnimationFrame(() => {
+      this.scrollIntoView({ block: "center" });
+      PUR_FOCUS.map((q) => this.root.querySelector(q)).find(Boolean)?.focus({ preventScroll: true });
+    });
+  }
+  onPurifier(go) {
+    const h = this._hass;
+    const p = this.config?.purifiers;
+    if (!h || !p)
+      return;
+    const { ui, call } = purTap(this.purUi, go, this.purStates(), p, Date.now());
+    if (!call)
+      return;
+    this.purUi = ui;
+    const since = ui.saving.since;
+    const fail = () => {
+      if (!this.purUi.saving)
+        return;
+      this.purUi = purFailed(this.purUi);
+      this.renderPurifier();
+    };
+    clearTimeout(this.purTimer);
+    this.purTimer = window.setTimeout(fail, 1e4);
+    Promise.resolve(h.callService?.(...purServiceCall(call))).then((res) => {
+      this.purUi = purCalled(this.purUi, since, contextId(res));
+    }, fail);
+    this.renderPurifier();
+    this.purifierChanged();
+  }
   levelGone;
   outdoor() {
     const c = this.config;
@@ -3566,9 +4027,17 @@ class HomeGlassCard extends HTMLElement {
     });
   }
   hiding = false;
+  purPath = "";
   onLocation = () => {
     if (this.config?.layout === "nav")
       this.renderNavBar();
+    if (this.config?.layout === "purifier") {
+      if (this.purPath && this.purPath !== location.pathname && this.purUi.status)
+        this.purUi = {};
+      this.purPath = location.pathname;
+      if (this._hass)
+        this.renderPurifier();
+    }
     if (this.isLog()) {
       const f = parseFilter(location.search);
       if (filterQuery(f) !== filterQuery(this.filter)) {
@@ -3682,6 +4151,10 @@ class HomeGlassCard extends HTMLElement {
   }
   onTick = () => {
     this.feed?.trim();
+    if (this.config?.layout === "purifier") {
+      this.purifierChanged();
+      return;
+    }
     this.renderHistory();
     if (this.sheetKind === "windows")
       this.windowsChanged();
@@ -3691,11 +4164,19 @@ class HomeGlassCard extends HTMLElement {
       this.ticker?.visible();
   };
   histIds() {
-    const w = this.config?.layout === "home" ? [...(this.config.windows?.items ?? []).map((x) => x.log), this.config.outdoor?.log].filter((e) => !!e) : [];
+    const c = this.config;
+    const pur = (c?.purifiers?.items ?? []).map((x) => x.log).filter((e) => !!e);
+    if (c?.layout === "purifier")
+      return [...new Set(pur)];
+    const w = c?.layout === "home" ? [...(c.windows?.items ?? []).map((x) => x.log), c.outdoor?.log, ...pur].filter((e) => !!e) : [];
     return [...new Set([...this.logsOf().map((l) => l.entity), ...w])];
   }
   renderHistory() {
     const c = this.config;
+    if (c.layout === "purifier") {
+      this.purifierChanged();
+      return;
+    }
     if (c.layout === "home") {
       if (this._hass)
         this.render(this._hass);
@@ -3717,6 +4198,9 @@ class HomeGlassCard extends HTMLElement {
     this.feed = undefined;
     this.entryCache = undefined;
     this.winRowCache.clear();
+    this.purEntryCache.clear();
+    this.purUi = {};
+    this.purKey = [];
     if (this.isConnected)
       this.startTicker();
     if (this.config.layout === "history") {
@@ -3728,6 +4212,12 @@ class HomeGlassCard extends HTMLElement {
     }
     if (this.config.layout === "nav") {
       this.renderNavBar();
+      return;
+    }
+    if (this.config.layout === "purifier") {
+      this.startFeed();
+      if (this._hass)
+        this.renderPurifier();
       return;
     }
     this.last = [];
@@ -3748,6 +4238,12 @@ class HomeGlassCard extends HTMLElement {
         this.statusState = st;
         this.renderHistory();
       }
+      return;
+    }
+    if (this.config.layout === "purifier") {
+      this.startFeed();
+      this.classList.toggle("dark", !!hass.themes?.darkMode);
+      this.purifierChanged();
       return;
     }
     if (this.config.layout === "home" && this.config.weather && !this.unsubscribe && this.isConnected)
@@ -3785,10 +4281,14 @@ class HomeGlassCard extends HTMLElement {
     window.removeEventListener("popstate", this.onLocation);
     this.root.querySelector("dialog.sheet")?.close();
     this.stopForecast();
+    clearTimeout(this.purTimer);
+    if (this.purUi.status || this.purUi.saving)
+      this.purUi = {};
+    this.purArrived = "";
   }
   startTicker() {
     const c = this.config;
-    const timed = c?.layout === "history" || !!c?.activity?.logs?.length || !!c?.windows?.items.length || !!c?.outdoor;
+    const timed = c?.layout === "history" || c?.layout === "purifier" || !!c?.activity?.logs?.length || !!c?.windows?.items.length || !!c?.outdoor || !!c?.purifiers?.items.length;
     this.ticker?.stop();
     this.ticker = timed ? new Ticker({ now: () => Date.now(), setTimeout: (f, ms) => window.setTimeout(f, ms), clearTimeout: (t) => window.clearTimeout(t), hidden: () => document.hidden }, this.onTick) : undefined;
     this.ticker?.start();
@@ -3820,7 +4320,8 @@ class HomeGlassCard extends HTMLElement {
   render(hass) {
     const config = this.config;
     if (config.layout === "home") {
-      morphInto(this.frame(`<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}</style>`, "hm"), renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml()));
+      const pur = config.purifiers?.items.length ? purHomeLine(this.purStates(), config.purifiers.path, Date.now()) : "";
+      morphInto(this.frame(`<style>${homeCss}${historyCss}${windowsCss}${outdoorCss}${purHomeCss}</style>`, "hm"), renderHome(homeView(config, hass.states, this.today), config, this.activityHtml(), this.windowsTile(), this.outdoorHtml(), pur));
       return;
     }
     const rooms = view(config, hass.states);
@@ -3829,6 +4330,8 @@ class HomeGlassCard extends HTMLElement {
   getCardSize() {
     if (this.config?.layout === "nav")
       return 1;
+    if (this.config?.layout === "purifier")
+      return 2;
     if (this.config?.layout === "history")
       return this.config.mode === "button" || !this.config.mode ? 1 : 6;
     return this.config?.layout === "home" ? 10 : (this.config?.rooms.length ?? 1) * 4;

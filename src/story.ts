@@ -9,7 +9,7 @@
 // new story"); when the purifier goes offline or is switched off; or 12 h after it started.
 import { readingLabel, readingUnit } from "./air-change";
 import {
-  type Entry, type Item, type Meta, type MetaOf, ECHO_MS, winWho, askText, byText, causeOf, dayHeading, describe, diffActivity, fulfils, heldText, isEcho, parseActivity,
+  type Entry, type Item, type Meta, type MetaOf, CONTROL, ECHO_MS, winWho, askText, byText, causeOf, dayHeading, describe, diffActivity, fulfils, heldText, isEcho, parseActivity,
   placeOf, reasonText,
 } from "./history";
 import { clock, clockRange, duration, esc } from "./util";
@@ -68,6 +68,8 @@ export interface Story {
   steps: Step[];
   mixed: boolean; // some rows carry ids (cid / st): only steps without them say "linked by time"
   windowGap?: boolean; // a window was found open or closed during it: the moment it changed wasn't recorded
+  pauseGap?: number; // #50: automatic control was paused this long during it
+  pauseBack?: number; // #50: when it went back to automatic (a resume, or the pause's Undo)
   versions?: { at: number; v: Record<string, string> };
 }
 
@@ -177,7 +179,9 @@ export function buildStories(entries: Entry[], items: Item[], metaOf: MetaOf, no
       // the loaded window starts mid-story: the purifier is away from Auto at the window's start
       (e.kind === "chg" && windowStart !== undefined && e.time <= windowStart + 1000 && !!parseActivity(e.to) && !isAutoState(e.to));
 
-    type Cur = { trigger: Entry; start: number; members: Entry[]; inAuto?: number; echoAuto?: number };
+    // `resumed`: a pause's story (#50) has reached its resume
+    type Cur = { trigger: Entry; start: number; members: Entry[]; inAuto?: number; echoAuto?: number; resumed?: boolean };
+    const pausing = (c: Cur) => c.trigger.kind === "cmd" && c.trigger.why === "pause";
     let cur: Cur | undefined;
     const startOf = (t: number) => Math.min(t, ...air.filter((a) => a.open <= t && (a.close ?? Infinity) >= t).map((a) => a.open));
     // when the story is over by `t`: back in Auto (a report; an unanswered echo after 6 min) and no air rise open
@@ -219,9 +223,41 @@ export function buildStories(entries: Entry[], items: Item[], metaOf: MetaOf, no
       const wins = windowSteps(entries, meta, s, now);
       s.steps = [...s.steps, ...wins.steps].sort((a, b) => a.t - b.t);
       s.windowGap = wins.gap;
+      // #50: the purifier's pause and resume (its control mode rows) are steps; the time between is said once
+      const modes = (P as Entry[]).filter((e): e is Extract<Entry, { kind: "mode" }> => e.kind === "mode" && e.time >= start - 60_000 && e.time <= until);
+      for (const e of modes) {
+        const title =
+          e.why === "pause" ? "Off, paused" : e.why === "resume" ? `Back to automatic: ${CONTROL[e.to] ?? e.to}` : e.why === "undo"
+              ? `Undone: ${e.to === "off" ? "off, paused" : "back to automatic"}`
+              : e.why === "not_resumed"
+                ? "Back to automatic didn't finish"
+                : `Automatic control: ${CONTROL[e.to] ?? e.to}${e.why === "elsewhere" ? ", pause ended" : ""}`;
+        s.steps.push({ t: e.time, kind: "person", name: title, what: m.device || "Purifier", notes: [winWho(e)], records: [{ e, label: title }] });
+      }
+      s.steps.sort((a, b) => a.t - b.t);
+      const p = modes.find((e) => e.why === "pause");
+      const r = p && modes.find((e) => (e.why === "resume" || e.why === "elsewhere" || (e.why === "undo" && e.to !== "off")) && e.time > p.time);
+      if (p) {
+        s.pauseGap = (r?.time ?? until) - p.time;
+        s.pauseBack = r?.time;
+      }
       return s;
     };
     for (const e of P) {
+      // a resume (or the Undo of the pause) ends the pause; what follows is the usual run back to Auto
+      // (a change elsewhere ends it too; a resume that didn't finish doesn't: still paused)
+      if (cur && e.kind === "mode" && (e.why === "resume" || e.why === "elsewhere" || (e.why === "undo" && e.to !== "off"))) {
+        cur.resumed = true;
+        // already back in Auto (the resume waits for it), or never turned off (an undone pause): it ends here
+        const last = [...cur.members].reverse().find((x): x is Extract<Entry, { kind: "chg" }> => x.kind === "chg");
+        if (!last || isAutoState(last.to)) {
+          cur.members.push(e);
+          close(cur, e.time, "auto");
+          continue;
+        }
+      }
+      // a new pause after a resume is a new story (an undone pause may leave the unit as it was: no run back to Auto)
+      if (cur?.resumed && e.kind === "mode" && e.why === "pause") close(cur, e.time - 1, "person");
       if (cur) {
         const x = over(cur, e.time);
         if (x) close(cur, x.at, x.why);
@@ -234,13 +270,17 @@ export function buildStories(entries: Entry[], items: Item[], metaOf: MetaOf, no
       if ((e.kind === "cmd" || e.kind === "plan") && away(e)) cur.inAuto = cur.echoAuto = undefined;
       if (e.kind === "conf" && isAutoState(e.to)) cur.inAuto ??= e.time;
       if (e.kind !== "chg") continue;
-      if (person(e)) {
+      // #50: during a pause a unit press is a step ("Paused, but on"), not the end; a pause switches the purifier
+      // off on purpose, and Auto during it (a unit press) isn't the end either: its story runs on to the resume
+      const inPause = pausing(cur) && !cur.resumed;
+      if (person(e) && !inPause) {
         close(cur, e.time, "person");
         if (trigger(e)) cur = { trigger: e, start: e.time, members: [e] }; // what follows is a new story
         continue;
       }
       if (e.to === "Offline") { close(cur, e.time, "offline"); continue; }
-      if (e.to === "Off") { close(cur, e.time, "off"); continue; }
+      if (e.to === "Off" && !pausing(cur)) { close(cur, e.time, "off"); continue; }
+      if (isAutoState(e.to) && inPause) continue;
       if (isAutoState(e.to)) {
         if (echo(e)) cur.echoAuto ??= e.time;
         else cur.inAuto ??= e.time;
@@ -506,6 +546,8 @@ export function storyFor(i: Item, stories: Story[]): Story | undefined {
     return stories.find((s) => inIt(s) && s.source === (i.entry.source ?? "")) ?? stories.find(inIt);
   }
   if (i.kind === "run") return i.members.map(own).find(Boolean);
+  // a pause or resume row (#50): the story it is a step of
+  if (i.kind === "mode") return own(i.entry) ?? stories.find((s) => s.steps.some((st) => st.records.some((r) => r.e === i.entry)));
   return own(i.entry);
 }
 
@@ -513,6 +555,10 @@ export function storyFor(i: Item, stories: Story[]): Story | undefined {
 
 /** The story's status, first: "Ended after 30 min: PM2.5 rose to 16, High not applied, air back down at 12:39 AM". */
 export function storySummary(s: Story, items: Item[], now: number): string {
+  // #50: a pause's story: how long, and when it went back
+  if (s.pauseGap !== undefined) {
+    return s.pauseBack !== undefined ? `Paused ${duration(s.pauseGap)} · back to automatic ${clock(s.pauseBack)}` : `Paused ${duration(s.pauseGap)} so far`;
+  }
   const parts: [number, string][] = [];
   for (const a of s.air) {
     const top = a.up ? a.up.to : a.down ? a.down.from : undefined;
@@ -664,7 +710,8 @@ export function renderStorySheet(s: Story, i: Item, items: Item[], now: number, 
   const lines =
     (s.cut ? `<p class="stn">Earlier steps are older than ${days} days.</p>` : "") +
     (!s.mixed ? `<p class="stn">Linked by time, not by record.</p>` : "") +
-    (s.windowGap ? `<p class="stn">A window may have been open during this: it wasn't recorded.</p>` : "");
+    (s.windowGap ? `<p class="stn">A window may have been open during this: it wasn't recorded.</p>` : "") +
+    (s.pauseGap !== undefined ? `<p class="stn">Automatic control paused for ${dots(duration(s.pauseGap))}: no plans or commands.</p>` : "");
   return `<div class="sh story"><div class="shh"><h2 id="sh-t" tabindex="-1">${dots(title)}</h2><button class="shx" data-go="close:sheet">Close</button></div><div class="shb">${top}${lines}<ol class="st" aria-label="Steps">${html}</ol>${details(s)}</div></div>`;
 }
 

@@ -45,7 +45,7 @@ export interface RawState {
 // ("optimistic": Home Assistant's own display right after a command; "poll": the purifier's report)
 export type Entry =
   | { kind: "cmd"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string; raw?: string }
-  | { kind: "chg"; time: number; from: string; to: string; why: string; src?: string; who?: string; name?: string; scene?: string; source?: string; stretch?: Stretch; blip?: "out" | "back"; ss?: "optimistic" | "poll"; d?: Record<string, unknown>; raw?: string }
+  | { kind: "chg"; time: number; from: string; to: string; why: string; src?: string; who?: string; name?: string; scene?: string; source?: string; stretch?: Stretch; blip?: "out" | "back"; ss?: "optimistic" | "poll"; d?: Record<string, unknown>; raw?: string; whilePaused?: boolean }
   | { kind: "plan"; time: number; req: string; why: string; by: string; d?: Record<string, unknown>; source?: string; raw?: string }
   | { kind: "obs"; time: number; what: string; dir: string; from: number; to: number; since?: number; end?: number; also: string[]; source?: string; raw?: string }
   | { kind: "trc"; time: number; cid: string; d: Record<string, unknown>; source?: string; raw?: string }
@@ -55,6 +55,11 @@ export type Entry =
   | { kind: "win"; time: number; to: "open" | "closed"; how: string; by: string; who: string; name: string; nb?: number; of?: number; at: number; source?: string; raw?: string }
   // the left-open push was sent (once per opening): `why` smoky | cold | cool | dry, `min` the minutes it had been open
   | { kind: "nudge"; time: number; why: string; min?: number; since?: number; avg?: number; source?: string; raw?: string }
+  // a purifier's control mode changed (#50, the purifier's own log): from, to (active | shadow | fallback | off); why
+  // pause | resume | undo (+ `of_cid` / `of`, the tap it takes back) | not_resumed (a resume whose run died: paused
+  // again) | elsewhere (a change outside the scripts ended a pause) | "" (Settings, the watchdog)
+  // `cid`: shared with its tap's cmd row; `ok`: a resume's row says whether the purifier reported on (1) or 3 min ran out (0)
+  | { kind: "mode"; time: number; from: string; to: string; why: string; by: string; who: string; name: string; of?: number; ofCid?: string; at: number; cid?: string; ok?: number; source?: string; raw?: string }
   // the outdoor level changed (#51, the outdoor level log): from, to (ok | caution | warning | missing), the 30-min
   // average then; missing adds `last` (the newest sample)
   | { kind: "lvl"; time: number; from: string; to: string; avg?: number; last?: number; source?: string; raw?: string };
@@ -83,6 +88,8 @@ export type Item =
   // close ends (for "open 17 min")
   | { kind: "win"; entry: Win; undone?: Win; opened?: Win }
   | { kind: "nudge"; entry: Extract<Entry, { kind: "nudge" }>; found?: boolean }
+  // #50: a control mode change; `undone`: the Undo that took it back (one row); `applied`: its command's outcome
+  | { kind: "mode"; entry: Extract<Entry, { kind: "mode" }>; undone?: Extract<Entry, { kind: "mode" }>; applied?: string }
   | { kind: "lvl"; entry: Extract<Entry, { kind: "lvl" }> };
 
 /**
@@ -163,6 +170,9 @@ export function parseEntries(rows: RawState[], source?: string, opts: ParseOptio
       if (typeof v.src === "string") Object.assign(c, { src: v.src, who: str("who"), name: str("name"), scene: str("scene") });
       const ss = v.opt === 1 || v.state_source === "optimistic" ? "optimistic" : v.state_source === "poll" ? "poll" : undefined;
       if (ss) c.ss = ss;
+      // #50: a unit or app press while paused (the row says so: a turn-on or a mode change, never Winix Auto's speed
+      // moves, a change to Off or offline): "On while paused"
+      if (v.paused === 1 && c.to !== "Off" && c.to !== "Offline") c.whilePaused = true;
       out.push(c);
     }
     else if (v.t === "plan" && str("req")) out.push({ kind: "plan", time, req: str("req"), why: str("why"), by: str("by"), d: v, source, raw });
@@ -180,6 +190,11 @@ export function parseEntries(rows: RawState[], source?: string, opts: ParseOptio
       const ms = (k: string) => (typeof v[k] === "number" ? (v[k] as number) * 1000 : undefined);
       out.push({ kind: "win", time, to: v.to, how: str("how") || "now", by: str("by"), who: str("who"), name: str("name"), nb: ms("nb"), of: ms("of"), at: ms("at") ?? time, source, raw });
     }
+    else if (v.t === "mode" && str("to"))
+      out.push({
+        kind: "mode", time, from: str("from"), to: str("to"), why: str("why"), by: str("by"), who: str("who"), name: str("name"), of: typeof v.of === "number" ? v.of * 1000 : undefined,
+        ofCid: str("of_cid") || undefined, at: typeof v.at === "number" ? v.at * 1000 : time, cid: str("cid") || undefined, ok: typeof v.ok === "number" ? v.ok : undefined, source, raw,
+      });
     else if (v.t === "start" && v.v && typeof v.v === "object") {
       const ver = Object.fromEntries(Object.entries(v.v as Record<string, unknown>).filter((x): x is [string, string] => typeof x[1] === "string"));
       out.push({ kind: "start", time, by: str("by"), v: ver, source, raw });
@@ -193,6 +208,7 @@ export function parseEntries(rows: RawState[], source?: string, opts: ParseOptio
 /** Does an observed state carry out a request? ("Medium" ← "Manual · Medium speed"; "Auto" ← "Auto · Sleep speed") */
 export function fulfils(e: Cmd, to: string): boolean {
   const w = askText(e).toLowerCase();
+  if (e.req === "off") return to === "Off"; // a pause's turn-off (#50)
   if (w.includes("plasmawave off")) return !to.includes("PlasmaWave") && to !== "Off" && to !== "Offline";
   if (w.endsWith("auto") || w.includes("(auto)")) return to.startsWith("Auto");
   const speed = ["sleep", "low", "medium", "high", "turbo"].find((x) => w.split(/[^a-z]+/).includes(x));
@@ -286,13 +302,45 @@ export function pairEntries(entries: Entry[], now: number, windowMs = 360_000): 
   for (const e of entries) if (e.kind === "obs") items.push({ kind: "obs", entry: e });
   items.push(...winItems(entries));
   for (const e of entries) if (e.kind === "lvl") items.push({ kind: "lvl", entry: e });
+  // #50: a pause or resume taken back by Undo is one row with its undo (the undo row names it by `of_cid`, the tap's
+  // cid, and/or `of`, its mode row's at in seconds)
+  const undos = entries.filter((e): e is Extract<Entry, { kind: "mode" }> => e.kind === "mode" && e.why === "undo");
+  for (const e of entries)
+    if (e.kind === "mode" && e.why !== "undo") items.push({ kind: "mode", entry: e, undone: undos.find((u) => u.source === e.source && ((!!u.ofCid && u.ofCid === e.cid) || (u.of !== undefined && Math.abs(u.of - e.at) < 1))) });
   // a reminder: was the opening it counts from found (then "at least")? the win row at its `since`
   for (const e of entries)
     if (e.kind === "nudge") {
       const o = e.since === undefined ? undefined : entries.find((w) => w.kind === "win" && w.source === e.source && w.to === "open" && (Math.abs(w.at - e.since!) < 1 || (w.of !== undefined && Math.abs(w.of - e.since!) < 1)));
       items.push({ kind: "nudge", entry: e, found: o?.kind === "win" && o.how === "found" });
     }
-  return items.sort((a, b) => itemTime(b) - itemTime(a));
+  // #50: one row per tap. A pause's turn-off and a resume's turn-on (and their reports) are said on the mode row; an
+  // undo's command goes with the row it took back. A pause writes its mode row first; a resume writes it after the
+  // wait for the purifier (up to 3 min), so its command comes first.
+  const folded = new Set<Item>();
+  // the tap's cmd row: the one sharing its `cid`; for rows without one, the nearest by that script in time
+  const near = (m: Extract<Entry, { kind: "mode" }>, by: string, before: number, after: number) =>
+    items.find((c): c is Extract<Item, { kind: "cmd" }> => c.kind === "cmd" && !folded.has(c) && c.entry.by === by && c.entry.source === m.source && !!m.cid && c.entry.d?.cid === m.cid) ??
+    items.find((c): c is Extract<Item, { kind: "cmd" }> => c.kind === "cmd" && !folded.has(c) && c.entry.by === by && c.entry.why !== "again" && c.entry.source === m.source && (!m.cid || !c.entry.d?.cid) && c.entry.time >= m.time - before && c.entry.time <= m.time + after);
+  for (const m of items) {
+    if (m.kind !== "mode") continue;
+    const e = m.entry;
+    if (e.why === "pause" || e.why === "resume" || e.why === "not_resumed") {
+      // not_resumed: the resume's run died (4 min in resuming); its command goes with this row
+      const c = e.why === "pause" ? near(e, "purifier_pause", 5_000, 120_000) : near(e, "purifier_resume", e.why === "resume" ? 240_000 : 600_000, 5_000);
+      if (c) {
+        const note = describe(c).note;
+        m.applied = e.why === "not_resumed" ? "" : e.why === "resume" ? (e.ok === 0 ? "no report from the purifier in 3 min; restored anyway" : note ? `on in Auto, ${note}` : "turning on") : note;
+        folded.add(c);
+      }
+    }
+    const u = m.undone;
+    if (u) {
+      // the undo is the opposite script: a pause's undo resumes (its command comes before its row), a resume's pauses
+      const c = e.why === "pause" ? near(u, "purifier_resume", 240_000, 5_000) : near(u, "purifier_pause", 5_000, 120_000);
+      if (c) folded.add(c);
+    }
+  }
+  return items.filter((i) => !folded.has(i)).sort((a, b) => itemTime(b) - itemTime(a));
 }
 /**
  * A window log's rows as list items: an undo and the row it took back are one "Recorded by mistake" item; a close
@@ -452,9 +500,10 @@ export function classifyCause(why: string): Cause {
 // ---- commands and plans: codes → words ----
 
 type Ask = Extract<Entry, { kind: "cmd" | "plan" }>;
-const REQ: Record<string, string> = { auto: "Auto", medium: "Medium", high: "High", turbo: "Turbo", plasmawave_off: "PlasmaWave off", clear: "Clear alert" };
+const REQ: Record<string, string> = { off: "Turn off", auto: "Auto", medium: "Medium", high: "High", turbo: "Turbo", plasmawave_off: "PlasmaWave off", clear: "Clear alert" };
 const REF: Record<string, string> = { EU: "EU limit", WHO: "WHO", "WHO-IT3": "WHO interim target", "AQHI+": "Canada AQHI+" };
 const WHY: Record<string, string> = {
+  pause: "Off, paused", again: "Turn it off again (paused)", resume: "Back to automatic", // #50
   fan_off: "Was switched off; purifiers are kept on",
   plasmawave: "PlasmaWave is always kept off",
   night_cap: "Night: bedrooms stay quiet",
@@ -481,7 +530,7 @@ export function heldText(d: Record<string, unknown>): string {
   if (d.held === "waiting") return "waiting for the purifier's report";
   return "";
 }
-const BY: Record<string, string> = { pm25_auto: "Purifier speed", air_control: "Air control", watchdog: "Air control watchdog" }; // pm25_auto: the automation "Purifier speed" (named "Purifiers follow PM2.5" until 2026-12-02)
+const BY: Record<string, string> = { pm25_auto: "Purifier speed", air_control: "Air control", watchdog: "Air control watchdog", purifier_pause: "Purifiers tab", purifier_resume: "Purifiers tab" }; // pm25_auto: the automation "Purifier speed" (named "Purifiers follow PM2.5" until 2026-12-02)
 const num = (x: unknown) => (typeof x === "number" ? (Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10)) : "");
 
 /** What was asked: "Turbo", "Turn on · Auto", "Notify: Very high (critical, everyone)"; older entries as written. */
@@ -593,7 +642,23 @@ const obsWhat = (o: Obs) => (o.dir === "down" ? backDown(readingLabel(o.what)) :
 const obsDetail = (o: Obs) =>
   o.dir === "down" ? downLine(o.from, o.to, readingUnit(o.what), o.since, o.end ?? o.time) : obsLine(o.from, o.to, readingUnit(o.what), o.since, o.also);
 
+export const CONTROL: Record<string, string> = { active: "Air control", shadow: "Purifier speed", fallback: "Fallback (Winix Auto)", off: "off" };
 export function describe(i: Item): Row {
+  if (i.kind === "mode") {
+    const e = i.entry;
+    const what = i.undone
+      ? e.why === "pause"
+        ? "Paused and undone"
+        : "Back to automatic and undone"
+      : e.why === "pause"
+        ? "Off, paused"
+        : e.why === "resume"
+          ? `Back to automatic: ${CONTROL[e.to] ?? e.to}`
+          : e.why === "not_resumed"
+            ? "Back to automatic didn't finish"
+            : `Automatic control: ${CONTROL[e.to] ?? e.to} (was ${CONTROL[e.from] ?? e.from})`;
+    return { tone: "normal", flag: "", what, cause: { kind: e.by === "user" ? "person" : "other", label: "", text: [e.by === "automation" && e.name === "purifier_paused_reminder" ? "From the reminder" : winWho(e), e.why === "elsewhere" ? "pause ended" : e.why === "not_resumed" ? "still off, paused" : "", i.applied].filter(Boolean).join(" · ") }, by: "", note: "", time: e.time, source: e.source };
+  }
   if (i.kind === "lvl") {
     const e = i.entry;
     const what =
@@ -606,6 +671,8 @@ export function describe(i: Item): Row {
     const e = i.entry;
     // what's known: open since the opening (the row's `since`), "at least" when it was found; else the rule's minutes "or more"
     const open = e.since !== undefined ? ` ${i.found ? "at least " : ""}${duration(e.time - e.since)}` : e.min ? ` ${duration(e.min * 60_000)} or more` : "";
+    if (e.why === "paused")
+      return { tone: "normal", flag: "", what: `Reminder sent: Purifier off, paused${e.since !== undefined ? ` ${duration(e.time - e.since)}` : ""}`, cause: { kind: "other", label: "", text: "" }, by: "", note: "", time: e.time, source: e.source };
     return { tone: "normal", flag: "", what: `Reminder sent: Window open${open}`, cause: { kind: "other", label: "", text: why[e.why] ?? "" }, by: "", note: "", time: e.time, source: e.source };
   }
   if (i.kind === "win") {
@@ -635,6 +702,7 @@ export function describe(i: Item): Row {
   }
   if (i.kind === "chg") {
     const c = i.entry;
+    if (c.whilePaused) return { tone: "normal", flag: "", what: `On while paused: ${c.to}`, cause: { kind: "outside", label: "", text: "Winix app or unit" }, by: "", note: "", time: c.time, source: c.source };
     return { tone: "normal", flag: "", what: diffActivity(c.from, c.to), cause: causeOf(c), by: "", note: "", was: previousState(c), time: c.time, source: c.source };
   }
   const c = i.entry;
@@ -932,7 +1000,7 @@ export const itemKey = (i: Item) => {
  */
 export type Tier = "prominent" | "standard" | "quiet";
 export function tierOf(i: Item, m: Meta, r: Row = describe(i)): Tier {
-  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || i.kind === "lvl" || r.tone === "unconfirmed") return "quiet"; // windows: owner decision 4
+  if (i.kind === "plan" || i.kind === "run" || i.kind === "win" || i.kind === "nudge" || i.kind === "lvl" || i.kind === "mode" || r.tone === "unconfirmed") return "quiet"; // windows: owner decision 4
   if (r.level || r.tone === "alert" || r.tone === "waiting") return "prominent";
   if (i.kind === "obs") return i.entry.dir === "down" ? "quiet" : "standard";
   if (i.kind === "cmd") return "standard";
@@ -1043,6 +1111,12 @@ const segs = (place: string, detail: string) => {
 
 export function renderRow(i: Item, m: Meta, withRoom = true): string {
   if (i.kind === "win" || i.kind === "nudge") return renderWinRow(i, m, withRoom);
+  if (i.kind === "mode") {
+    const r = describe(i);
+    const sub = segs(withRoom ? m.room : "", r.cause.text);
+    const spoken = [`Purifier, ${m.room}`, r.what, r.cause.text, clock(r.time)].filter(Boolean).join(". ");
+    return `<li class="ev quiet"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(r.what)}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
+  }
   if (i.kind === "lvl") {
     // the outdoor level (#51): a quiet row, its room the log's ("Outside"); VoiceOver hears the level first
     const r = describe(i);
@@ -1095,10 +1169,11 @@ export function renderRow(i: Item, m: Meta, withRoom = true): string {
 /** A window row (quiet, owner decision 4): "Living room window opened" / "Living Room · Apple Home". */
 function renderWinRow(i: Extract<Item, { kind: "win" | "nudge" }>, m: Meta, withRoom: boolean): string {
   const r = describe(i);
-  const what = r.what.replace(/\bWindow\b/, m.device || "Window");
+  const purifier = r.what.startsWith("Reminder sent: Purifier");
+  const what = purifier ? r.what.replace("Purifier", `${m.room} purifier`) : r.what.replace(/\bWindow\b/, m.device || "Window");
   const sub = segs(withRoom ? m.room : "", r.cause.text);
   // one spoken form with the outdoor panel: "PM 2.5", "30-minute", minutes in words
-  const spoken = sayOut([`Window, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", "));
+  const spoken = sayOut([`${purifier ? "Purifier" : "Window"}, ${m.room}`, what, r.cause.text, clock(r.time)].filter(Boolean).join(". ").replace(/ · /g, ", "));
   return `<li class="ev quiet win"><button class="evb" data-go="event:${esc(itemKey(i))}" aria-label="${esc(spoken + ". Details")}"><span class="mk" aria-hidden="true"></span><span class="top"><span class="w"><span class="what">${esc(
     what,
   )}</span></span><span class="tm">${esc(clock(r.time))}</span></span>${sub ? `<span class="c">${sub}</span>` : ""}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button></li>`;
@@ -1196,6 +1271,7 @@ function wasNotes(c: Chg | undefined, now: number, named?: Was): string[] {
 /** Every record behind one event, in time order: what was decided, sent, observed, and what confirmed it. */
 export function eventRecords(i: Item, windowMs = 360_000, now = Date.now()): Record_[] {
   const ask = (e: Cmd | Plan) => [askText(e), reasonText(e)].filter(Boolean).join(" · ");
+  if (i.kind === "mode") return [{ t: i.entry.time, kind: "Control", text: describe(i).what, note: describe(i).cause.text || undefined }];
   if (i.kind === "lvl") return [{ t: i.entry.time, kind: "Outdoor level", text: describe(i).what, note: describe(i).cause.text || undefined }];
   if (i.kind === "nudge") return [{ t: i.entry.time, kind: "Reminder sent", text: describe(i).what.replace(/^Reminder sent: /, ""), note: describe(i).cause.text || undefined }];
   if (i.kind === "win") {

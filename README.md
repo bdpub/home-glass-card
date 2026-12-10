@@ -300,6 +300,47 @@ the state that's still going. A flip back to the same state within 60 s, and a r
 reported Sleep at 3:31 PM", "Includes 3 min offline, 2:10 PM to 2:13 PM"). From 48 h, days ("8 days 22 h"). Lights
 have no durations.
 
+## `layout: purifier` — pausing a purifier
+
+v0.27.0-beta.1. **Off, paused**: nothing turns a purifier on until someone chooses Automatic again (vacuuming a vent,
+a filter change). One card per purifier, under its room's heading on the Purifiers tab: the status line, status first
+("Automatic · Air control runs it", "Automatic · Purifier speed runs it, Air control watching", "Off, paused · 35 min",
+"Resuming… Winix can take a few minutes", "Paused, but on: Auto + PlasmaWave since 10:02 AM · Winix app or unit"),
+then a two-part switch **Automatic | Off** (the state is the control). A tap says "Saving…" until the helper changes
+("Not saved: try again" after 10 s), then "Off, paused" or "Back to automatic" with **Undo** until the next action or
+leaving the tab. A purifier switched on at the unit while paused gets **Turn it off again**. A stored Fallback or Off is
+named before the tap ("Back to: Fallback (Winix Auto)").
+
+```yaml
+type: custom:home-glass-card
+layout: purifier
+room: den                                  # the slug the scripts take; also the deep link ?room=den
+name: Den                                  # "Den purifier" (or `label:` its own name)
+fan: fan.den_purifier
+mode: input_select.air_control_den         # active | shadow | fallback | off
+paused: input_select.purifier_den_paused   # no | off | resuming
+resume: input_text.purifier_den_resume     # the mode a resume restores
+log: input_text.den_purifier_log           # optional: since when (a restart resets the helpers' own times)
+pause_script: script.purifier_pause        # the defaults
+resume_script: script.purifier_resume
+```
+
+The scripts are started with `script.turn_on` (`variables: {rooms: [<room>]}`; it answers once the run has started,
+with the run's context); Turn it off again adds `again: true`; Undo calls the opposite one with `undo_cid`, the
+`context.id` Home Assistant returned for the tap's call (the `cid` of that tap's rows), and `undo_of`, the `at` of its
+mode row once that row is in the log. Undo rows name the tap by `of_cid` and/or `of`. A
+stored `off`, empty or unknown mode resumes as Purifier speed (`shadow`). `all: true` with
+`items` (each as above) draws **Back to automatic: all 3** ("both" for two) while two or more are paused, one call
+for all. On Home, `purifiers: {path, items}` adds one neutral line while any is paused ("Den purifier off, paused ·
+35 min", "3 purifiers off, paused since 9:44 AM"): one paused opens `path?room=<room>` (that row scrolls into view,
+focus on its switch), several the top of `path`. Log rows: `{"t":"mode","from":…,"to":…,"why":"pause"|"resume"|"undo"|
+"elsewhere"|"","of":…,"by":…,"who":…,"at":…}`; the Activity log shows one row per tap ("Off, paused · applied in 29 s",
+"Back to automatic: Air control · on in Auto, applied in 40 s", "Paused and undone"; a tap's cmd and mode rows share
+`cid`; "Back to automatic didn't finish" for `why: "not_resumed"`, with "Not resumed: try again" on the tab; "pause ended"
+for `why: "elsewhere"`), "On while paused: Auto + PlasmaWave" for a turn-on or mode change during a pause (`chg` rows
+with `"paused":1`), "Reminder sent: Den purifier off, paused 1 h" for `{"t":"nudge","why":"paused"}`; a
+pause's story runs to its resume ("Paused 1 h 36 min · back to automatic 11:20 AM").
+
 ## `layout: rooms` (default) — room detail
 
 Each room as a raised console module. Readings sit in recessed wells: the two that call for action
